@@ -108,7 +108,9 @@ pub struct GradMeshUniformBuffer {
     /// World-space center of the shape, used for object-space gradient computation.
     /// Stored as (x, y, z, 0) - the shape's translation in world coordinates.
     pub world_center: Vec4,
-    /// Procedural noise: `(scale, amount, 0, 0)`; `amount == 0` disables it.
+    /// Procedural noise and pattern space: `(scale, amount, pattern_space, 0)`.
+    /// `amount == 0` disables noise; `pattern_space` (`0.0` = local, `1.0` = world)
+    /// selects the coordinate space for both `noise` and `stripes`.
     pub noise: Vec4,
     /// Procedural stripes: `(direction.xyz, frequency)`.
     pub stripes: Vec4,
