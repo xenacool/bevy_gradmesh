@@ -403,7 +403,8 @@ struct GradMeshUniform {
     flags: vec4<f32>,
     dash: vec4<f32>,
     world_center: vec4<f32>,
-    // Procedural noise: (scale, amount, 0, 0).
+    // Procedural noise and pattern space: (scale, amount, pattern_space, 0).
+    // `pattern_space`: 0 = local (default), 1 = world (shared across adjacent meshes).
     noise: vec4<f32>,
     // Procedural stripes: (direction.xyz, frequency).
     stripes: vec4<f32>,
@@ -560,16 +561,19 @@ fn fragment(
     base_color = base_color * in.color.rgb;
 }
 
-    // Procedural noise and stripes vary the tint in the entity's local space.
+    // Procedural noise and stripes vary the tint in local space (default) or world space.
     if (gradmesh.noise.y > 0.0 || gradmesh.stripes_amount.x > 0.0) {
-        let local_pos = local_position(in);
+        var pattern_pos = in.world_position.xyz;
+        if (gradmesh.noise.z <= 0.5) {
+            pattern_pos = local_position(in);
+        }
         var factor = 1.0;
         if (gradmesh.noise.y > 0.0) {
-            let n = value_noise(local_pos * max(gradmesh.noise.x, 0.0001));
+            let n = value_noise(pattern_pos * max(gradmesh.noise.x, 0.0001));
             factor = factor * (1.0 + gradmesh.noise.y * (n * 2.0 - 1.0));
         }
         if (gradmesh.stripes_amount.x > 0.0) {
-            let phase = dot(local_pos, gradmesh.stripes.xyz) * gradmesh.stripes.w * TAU;
+            let phase = dot(pattern_pos, gradmesh.stripes.xyz) * gradmesh.stripes.w * TAU;
             factor = factor * (1.0 + gradmesh.stripes_amount.x * sin(phase));
         }
         base_color = base_color * max(factor, 0.0);

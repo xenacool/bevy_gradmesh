@@ -81,23 +81,26 @@ pub enum ShapeType {
     Rectangle,
 }
 
-/// Space a gradient direction is expressed in.
+/// Coordinate space a gradient direction or procedural pattern is expressed in.
 ///
-/// The gradient is evaluated per fragment as the projection of the fragment's
-/// world position (relative to the gradient centre, see
-/// [`with_gradient_bounds`](crate::material::with_gradient_bounds)) onto the
-/// direction.
+/// Used by [`Style::with_direction_space`] (which defaults to [`DirectionSpace::World`])
+/// and [`Style::with_pattern_space`] for procedural [`Noise`] and [`Stripes`] (which
+/// defaults to [`DirectionSpace::Local`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DirectionSpace {
-    /// The direction is a fixed world-space vector (the default). Rotating the
-    /// entity does not rotate the gradient, so it behaves like a light that stays
-    /// put: a mesh turned upside down is lit from the same world direction.
+    /// Fixed world-space coordinates (the default for gradient directions).
+    ///
+    /// For gradients, rotating the entity does not rotate the gradient, so it behaves
+    /// like a light that stays put. For procedural [`Noise`] and [`Stripes`], evaluating
+    /// in world space tiles the pattern seamlessly across adjacent meshes and chunks.
     #[default]
     World,
-    /// The direction is expressed in the mesh's local frame and is rotated by the
-    /// entity's `GlobalTransform` every frame. Use this for pieces built Y-up
-    /// and placed in a Z-up scene by a rotation: the gradient follows the piece
-    /// so it keeps its intended lit and shadow sides.
+    /// Entity-local coordinates (the default for procedural [`Noise`] and [`Stripes`]).
+    ///
+    /// For gradients, the direction is rotated by the entity's `GlobalTransform` every
+    /// frame so it follows rotated pieces. For procedural patterns, positions are mapped
+    /// back into the entity's local frame so the pattern sticks to the mesh as it moves,
+    /// rotates, and scales.
     Local,
 }
 
@@ -163,27 +166,29 @@ impl Dash {
     }
 }
 
-/// Procedural tint variation: smooth value noise in the entity's local space.
+/// Procedural tint variation: smooth value noise in local or world space.
 ///
 /// Gives stone, plaster and thatch some variety without textures or extra
-/// meshes. Set with [`Style::with_noise`].
+/// meshes. Set with [`Style::with_noise`]; choose local vs. world coordinates
+/// with [`Style::with_pattern_space`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Noise {
-    /// Noise cells per unit of local space (higher is finer grained).
+    /// Noise cells per unit of pattern space (higher is finer grained).
     pub scale: f32,
     /// How strongly the noise darkens and brightens the colour (`0.0..=1.0`).
     pub amount: f32,
 }
 
-/// Procedural stripes: a sine pattern across the entity's local space.
+/// Procedural stripes: a sine pattern across local or world space.
 ///
 /// Gives timber grain, thatch and bands without textures. Set with
-/// [`Style::with_stripes`].
+/// [`Style::with_stripes`]; choose local vs. world coordinates with
+/// [`Style::with_pattern_space`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stripes {
-    /// Direction the stripes advance in, in local space (normalized).
+    /// Direction the stripes advance in, in [`Style::pattern_space`] (normalized).
     pub direction: Vec3,
-    /// Stripe periods per unit of local space.
+    /// Stripe periods per unit of pattern space.
     pub frequency: f32,
     /// How strongly the stripes darken and brighten the colour (`0.0..=1.0`).
     pub amount: f32,
@@ -251,6 +256,8 @@ pub struct Style {
     pub noise: Option<Noise>,
     /// Procedural stripe tint (`GradMeshMaterial` only).
     pub stripes: Option<Stripes>,
+    /// Coordinate space for procedural [`Noise`] and [`Stripes`] ([`DirectionSpace::Local`] by default).
+    pub pattern_space: DirectionSpace,
     /// View-dependent rim light (`GradMeshMaterial` only).
     pub rim: Option<Rim>,
     /// Colours by world height (`GradMeshMaterial` only), see [`Style::with_height_bands`].
@@ -275,6 +282,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -297,6 +305,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -325,6 +334,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -374,6 +384,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -396,6 +407,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -418,6 +430,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -440,6 +453,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -462,6 +476,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -484,6 +499,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -506,6 +522,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -528,6 +545,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -550,6 +568,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -572,6 +591,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -598,6 +618,7 @@ impl Style {
             emissive: None,
             noise: None,
             stripes: None,
+            pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
         }
@@ -653,12 +674,15 @@ impl Style {
         self
     }
 
-    /// Adds procedural noise: smooth tint variation in the entity's local space.
+    /// Adds procedural noise: smooth tint variation in [`Style::pattern_space`]
+    /// ([`DirectionSpace::Local`] by default).
     ///
-    /// `scale` is the number of noise cells per local unit and `amount`
-    /// (`0.0..=1.0`) how far the colour is pushed darker and lighter. Because
-    /// the pattern lives in local space it sticks to the entity as it moves,
-    /// rotates and scales. Applies to [`GradMeshMaterial`]; `Style::lerp` blends it.
+    /// `scale` is the number of noise cells per unit and `amount` (`0.0..=1.0`)
+    /// how far the colour is pushed darker and lighter. In the default local
+    /// space the pattern sticks to the entity as it moves, rotates and scales;
+    /// pass [`DirectionSpace::World`] to [`Style::with_pattern_space`] so
+    /// adjacent meshes share a continuous pattern without seam jumps.
+    /// Applies to [`GradMeshMaterial`]; `Style::lerp` blends it.
     #[must_use]
     pub fn with_noise(mut self, scale: f32, amount: f32) -> Self {
         self.noise = Some(Noise {
@@ -668,11 +692,14 @@ impl Style {
         self
     }
 
-    /// Adds procedural stripes along `direction` (local space, normalized;
-    /// falls back to `Vec3::Y` for a zero vector).
+    /// Adds procedural stripes along `direction` (normalized; falls back to
+    /// `Vec3::Y` for a zero vector), evaluated in [`Style::pattern_space`]
+    /// ([`DirectionSpace::Local`] by default).
     ///
-    /// `frequency` is the number of stripe periods per local unit and `amount`
-    /// (`0.0..=1.0`) how far the colour is pushed darker and lighter.
+    /// `frequency` is the number of stripe periods per unit and `amount`
+    /// (`0.0..=1.0`) how far the colour is pushed darker and lighter. Pass
+    /// [`DirectionSpace::World`] to [`Style::with_pattern_space`] so stripes
+    /// align seamlessly across tiled or chunked entities.
     /// Applies to [`GradMeshMaterial`]; `Style::lerp` blends it.
     #[must_use]
     pub fn with_stripes(mut self, direction: Vec3, frequency: f32, amount: f32) -> Self {
@@ -681,6 +708,15 @@ impl Style {
             frequency: frequency.max(0.0),
             amount: amount.clamp(0.0, 1.0),
         });
+        self
+    }
+
+    /// Chooses whether procedural [`Noise`] and [`Stripes`] are evaluated in
+    /// entity-local space ([`DirectionSpace::Local`], the default) or fixed
+    /// world space ([`DirectionSpace::World`], seamless across adjacent meshes).
+    #[must_use]
+    pub fn with_pattern_space(mut self, space: DirectionSpace) -> Self {
+        self.pattern_space = space;
         self
     }
 
@@ -906,6 +942,7 @@ impl Style {
             }
         }
         self.direction_space.hash(&mut h);
+        self.pattern_space.hash(&mut h);
         if let Some(n) = self.noise {
             [1.0, n.scale, n.amount].map(f32::to_bits).hash(&mut h);
         }
@@ -1148,6 +1185,7 @@ impl Style {
             emissive,
             noise,
             stripes,
+            pattern_space: near.pattern_space,
             rim,
             height_bands,
         }
@@ -1191,6 +1229,9 @@ impl Style {
         }
         if let Some(n) = self.noise {
             uniforms.noise = crate::material::Vec4::new(n.scale, n.amount, 0.0, 0.0);
+        }
+        if self.pattern_space == DirectionSpace::World {
+            uniforms.noise.z = 1.0;
         }
         if let Some(st) = self.stripes {
             uniforms.stripes = crate::material::Vec4::new(
@@ -1320,6 +1361,9 @@ impl Style {
         }
         if let Some(n) = self.noise {
             uniforms.noise = Vec4::new(n.scale, n.amount, 0.0, 0.0);
+        }
+        if self.pattern_space == DirectionSpace::World {
+            uniforms.noise.z = 1.0;
         }
         if let Some(st) = self.stripes {
             uniforms.stripes =
@@ -1677,6 +1721,76 @@ mod tests {
     }
 
     #[test]
+    fn pattern_space_defaults_to_local_and_packs_world_without_growing_uniforms() {
+        use bevy::render::render_resource::ShaderType;
+        use crate::material::GradMeshUniformBuffer;
+
+        // Uniform buffer size must stay strictly 15 * 16 = 240 bytes.
+        assert_eq!(<GradMeshUniformBuffer as ShaderType>::min_size().get(), 240);
+        assert_eq!(std::mem::size_of::<GradMeshUniformBuffer>(), 240);
+
+        // Default pattern space is Local (`noise.z == 0.0`) for backwards compatibility.
+        let default_style = Style::opaque(Color::WHITE)
+            .with_noise(4.0, 0.35)
+            .with_stripes(Vec3::X, 2.5, 0.2);
+        assert_eq!(default_style.pattern_space, DirectionSpace::Local);
+        let u_local = default_style.build_uniforms();
+        assert_eq!(u_local.noise.as_array(), [4.0, 0.35, 0.0, 0.0]);
+        assert_eq!(u_local.stripes.as_array(), [1.0, 0.0, 0.0, 2.5]);
+        assert_eq!(u_local.stripes_amount.as_array(), [0.2, 0.0, 0.0, 0.0]);
+
+        // World pattern space packs into `noise.z == 1.0` regardless of builder call order
+        // and works for noise-only, stripes-only, and combined styles.
+        let world_after = default_style.clone().with_pattern_space(DirectionSpace::World);
+        let world_before = Style::opaque(Color::WHITE)
+            .with_pattern_space(DirectionSpace::World)
+            .with_stripes(Vec3::X, 2.5, 0.2)
+            .with_noise(4.0, 0.35);
+        assert_eq!(world_after, world_before);
+        assert_eq!(world_after.cache_hash(), world_before.cache_hash());
+        assert_ne!(world_after, default_style);
+        assert_ne!(world_after.cache_hash(), default_style.cache_hash());
+
+        let u_world = world_after.build_uniforms();
+        assert_eq!(u_world.noise.as_array(), [4.0, 0.35, 1.0, 0.0]);
+
+        // Stripes-only with DirectionSpace::World still sets `noise.z == 1.0` while `noise.y == 0.0`.
+        let stripes_world = Style::opaque(Color::WHITE)
+            .with_stripes(Vec3::Y, 3.0, 0.5)
+            .with_pattern_space(DirectionSpace::World);
+        assert_eq!(stripes_world.build_uniforms().noise.as_array(), [0.0, 0.0, 1.0, 0.0]);
+
+        #[cfg(feature = "pbr")]
+        {
+            use crate::material_interning::{GradMeshMaterialKey, GradMeshMaterialPool};
+
+            assert_eq!(default_style.build().extension.uniforms.noise, u_local.noise);
+            assert_eq!(world_after.build().extension.uniforms.noise, u_world.noise);
+            assert_eq!(stripes_world.build().extension.uniforms.noise.as_array(), [0.0, 0.0, 1.0, 0.0]);
+
+            // Material key & pool round-trip separates Local vs World and deduplicates equal World styles.
+            let key_local = GradMeshMaterialKey::from_uniforms(&u_local);
+            let key_world = GradMeshMaterialKey::from_uniforms(&u_world);
+            assert_ne!(key_local, key_world);
+            assert_eq!(key_world.build().extension.uniforms.noise.z, 1.0);
+
+            let mut pool = GradMeshMaterialPool::default();
+            let mut assets = Assets::<GradMeshMaterial>::default();
+            let h_local = pool.get_or_add(&default_style, &mut assets);
+            let h_world1 = pool.get_or_add(&world_after, &mut assets);
+            let h_world2 = pool.get_or_add(&world_before, &mut assets);
+            assert_ne!(h_local, h_world1);
+            assert_eq!(h_world1, h_world2);
+        }
+
+        // Shader source contract: `gradmesh.wesl` branches on `gradmesh.noise.z` without eager `select`.
+        let shader_src = include_str!("shader/gradmesh.wesl");
+        assert!(shader_src.contains("if (gradmesh.noise.z <= 0.5)"));
+        assert!(shader_src.contains("value_noise(pattern_pos * max(gradmesh.noise.x, 0.0001))"));
+        assert!(shader_src.contains("dot(pattern_pos, gradmesh.stripes.xyz)"));
+    }
+
+    #[test]
     fn with_alpha_scales_both_colors_and_blends() {
         let s = Style::shaded(Color::srgb(1.0, 1.0, 1.0), 0.5).with_alpha(0.5);
         assert_eq!(s.color.alpha(), 0.5);
@@ -1946,20 +2060,35 @@ mod proptest_tests {
             })
     }
 
-    /// Generate a simple random style (opaque or dual_directional).
+    /// Generate a random `DirectionSpace`.
+    fn random_direction_space() -> impl Strategy<Value = DirectionSpace> {
+        prop_oneof![Just(DirectionSpace::World), Just(DirectionSpace::Local)]
+    }
+
+    /// Generate a simple random style (`opaque` or `dual_directional`, with optional `pattern_space`/noise/stripes).
     fn random_style() -> impl Strategy<Value = Style> {
-        prop_oneof![
-            // Opaque style
-            2 => (random_color(), random_direction())
-                .prop_map(|(color, direction)| {
-                    Style::opaque(color).with_direction(direction)
-                }),
-            // Dual directional style
-            2 => (random_color(), random_color(), random_direction())
-                .prop_map(|(dark, light, direction)| {
-                    Style::dual_directional(dark, light, direction)
-                }),
-        ]
+        (
+            prop_oneof![
+                2 => (random_color(), random_direction())
+                    .prop_map(|(color, direction)| Style::opaque(color).with_direction(direction)),
+                2 => (random_color(), random_color(), random_direction())
+                    .prop_map(|(dark, light, direction)| Style::dual_directional(dark, light, direction)),
+            ],
+            random_direction_space(),
+            random_direction_space(),
+            prop::option::of((0.1f32..10.0, 0.0f32..=1.0)),
+            prop::option::of((random_direction(), 0.1f32..10.0, 0.0f32..=1.0)),
+        )
+            .prop_map(|(mut s, dir_space, pat_space, noise, stripes)| {
+                s = s.with_direction_space(dir_space).with_pattern_space(pat_space);
+                if let Some((scale, amount)) = noise {
+                    s = s.with_noise(scale, amount);
+                }
+                if let Some((dir, freq, amount)) = stripes {
+                    s = s.with_stripes(dir, freq, amount);
+                }
+                s
+            })
     }
 
     proptest! {
@@ -1987,6 +2116,7 @@ mod proptest_tests {
             prop_assert_eq!(result.blend_mode, a.blend_mode, "blend_mode mismatch at t=0");
             prop_assert_eq!(result.color_mode, a.color_mode, "color_mode mismatch at t=0");
             prop_assert_eq!(result.direction_space, a.direction_space, "direction_space mismatch at t=0");
+            prop_assert_eq!(result.pattern_space, a.pattern_space, "pattern_space mismatch at t=0");
             prop_assert_eq!(result.space, a.space, "space mismatch at t=0");
             prop_assert_eq!(result.shape_type, a.shape_type, "shape_type mismatch at t=0");
 
@@ -2032,6 +2162,7 @@ mod proptest_tests {
             prop_assert_eq!(result.blend_mode, b.blend_mode, "blend_mode mismatch at t=1");
             prop_assert_eq!(result.color_mode, b.color_mode, "color_mode mismatch at t=1");
             prop_assert_eq!(result.direction_space, b.direction_space, "direction_space mismatch at t=1");
+            prop_assert_eq!(result.pattern_space, b.pattern_space, "pattern_space mismatch at t=1");
             prop_assert_eq!(result.shape_type, b.shape_type, "shape_type mismatch at t=1");
 
             // Space always stays self.space (documented behaviour)
