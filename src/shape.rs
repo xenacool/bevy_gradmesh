@@ -2940,8 +2940,8 @@ fn build_sphere(radius: f32, detail: ShapeDetail) -> Mesh {
         for lon in 0..segments {
             let first = lat * (segments + 1) + lon;
             let second = first + segments + 1;
-            indices.extend_from_slice(&[first as u32, second as u32, (first + 1) as u32]);
-            indices.extend_from_slice(&[second as u32, (second + 1) as u32, (first + 1) as u32]);
+            indices.extend_from_slice(&[first as u32, (first + 1) as u32, second as u32]);
+            indices.extend_from_slice(&[second as u32, (first + 1) as u32, (second + 1) as u32]);
         }
     }
 
@@ -2996,8 +2996,8 @@ fn build_ellipsoid(size: Vec3, detail: ShapeDetail) -> Mesh {
         for lon in 0..segments {
             let first = lat * (segments + 1) + lon;
             let second = first + segments + 1;
-            indices.extend_from_slice(&[first as u32, second as u32, (first + 1) as u32]);
-            indices.extend_from_slice(&[second as u32, (second + 1) as u32, (first + 1) as u32]);
+            indices.extend_from_slice(&[first as u32, (first + 1) as u32, second as u32]);
+            indices.extend_from_slice(&[second as u32, (first + 1) as u32, (second + 1) as u32]);
         }
     }
 
@@ -3186,11 +3186,14 @@ fn build_rounded_box(size: Vec3, roundness: f32, segments: usize) -> Mesh {
                 // Apply rounding: clamp toward center, then place on elliptical arc
                 let (pos, norm) = rounded_box_round_point(&cube_point, &radii, &normal);
 
-                // Scale from unit box to actual size
+                // Scale from unit box to actual size and transform the surface normal
+                // by the inverse scale (since scaling p -> S*p maps normals n -> S^-T * n).
                 let scaled_pos = pos * size;
+                let safe_size = size.abs().max(Vec3::splat(1e-6));
+                let scaled_norm = (norm / safe_size).normalize_or(normal);
 
                 vertices.push(scaled_pos);
-                normals.push(norm);
+                normals.push(scaled_norm);
                 uvs.push(Vec2::new(u + 0.5, v + 0.5));
             }
         }
@@ -3215,12 +3218,7 @@ fn build_rounded_box(size: Vec3, roundness: f32, segments: usize) -> Mesh {
         }
     }
 
-    let mut mesh = build_mesh(vertices, normals, uvs, indices);
-    // Recompute normals from the rounded geometry to ensure they match the
-    // actual vertex positions. The analytical normals from _rounded_box_round_point
-    // are close but not exact for the deformed mesh.
-    mesh.compute_normals();
-    mesh
+    build_mesh(vertices, normals, uvs, indices)
 }
 
 /// Extract the radii component corresponding to the given axis.
@@ -3357,8 +3355,8 @@ fn build_cylinder(radius: f32, height: f32, _roundness: f32, detail: ShapeDetail
     for i in 0..segments {
         indices.extend_from_slice(&[
             top_center,
-            top_center + 1 + i as u32,
             top_center + 2 + i as u32,
+            top_center + 1 + i as u32,
         ]);
     }
 
@@ -3382,8 +3380,8 @@ fn build_cylinder(radius: f32, height: f32, _roundness: f32, detail: ShapeDetail
     for i in 0..segments {
         indices.extend_from_slice(&[
             bottom_center,
-            bottom_center + 2 + i as u32,
             bottom_center + 1 + i as u32,
+            bottom_center + 2 + i as u32,
         ]);
     }
 
@@ -3404,8 +3402,8 @@ fn build_cone(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
     // Slope angle: from apex (0, half_h) to base edge (radius, -half_h)
     // The side vector is (radius, -height), so the outward normal is (height, radius) normalized
     let side_nx = height;
-    let side_ny = -radius;
-    let side_len = (side_nx * side_nx + side_ny * side_ny).sqrt();
+    let side_ny = radius;
+    let side_len = (side_nx * side_nx + side_ny * side_ny).sqrt().max(1e-6);
     let side_nx = side_nx / side_len;
     let side_ny = side_ny / side_len;
 
@@ -3429,7 +3427,7 @@ fn build_cone(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
 
     // Side triangles
     for i in 0..segments {
-        indices.extend_from_slice(&[0, 1 + i as u32, 2 + i as u32]);
+        indices.extend_from_slice(&[0, 2 + i as u32, 1 + i as u32]);
     }
 
     // Base cap
@@ -3452,8 +3450,8 @@ fn build_cone(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
     for i in 0..segments {
         indices.extend_from_slice(&[
             base_center,
-            base_center + 2 + i as u32,
             base_center + 1 + i as u32,
+            base_center + 2 + i as u32,
         ]);
     }
 
@@ -3557,8 +3555,8 @@ fn build_capsule(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
         for lon in 0..segments {
             let a = lat * ring_verts + lon;
             let b = a + ring_verts;
-            indices.extend_from_slice(&[a as u32, b as u32, (a + 1) as u32]);
-            indices.extend_from_slice(&[b as u32, (b + 1) as u32, (a + 1) as u32]);
+            indices.extend_from_slice(&[a as u32, (a + 1) as u32, b as u32]);
+            indices.extend_from_slice(&[b as u32, (a + 1) as u32, (b + 1) as u32]);
         }
     }
 
@@ -3569,8 +3567,8 @@ fn build_capsule(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
         let b = cyl_bot_start + lon;
         let c = cyl_bot_start + lon + 1;
         let d = cyl_top_start * ring_verts + lon + 1;
-        indices.extend_from_slice(&[a as u32, b as u32, d as u32]);
-        indices.extend_from_slice(&[b as u32, c as u32, d as u32]);
+        indices.extend_from_slice(&[a as u32, d as u32, b as u32]);
+        indices.extend_from_slice(&[b as u32, d as u32, c as u32]);
     }
 
     // Bottom hemisphere indices
@@ -3578,8 +3576,8 @@ fn build_capsule(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
         for lon in 0..segments {
             let a = bottom_start * ring_verts + lat * ring_verts + lon;
             let b = a + ring_verts;
-            indices.extend_from_slice(&[a as u32, b as u32, (a + 1) as u32]);
-            indices.extend_from_slice(&[b as u32, (b + 1) as u32, (a + 1) as u32]);
+            indices.extend_from_slice(&[a as u32, (a + 1) as u32, b as u32]);
+            indices.extend_from_slice(&[b as u32, (a + 1) as u32, (b + 1) as u32]);
         }
     }
 
@@ -3624,8 +3622,8 @@ fn build_hemisphere(radius: f32, capped: bool, detail: ShapeDetail) -> Mesh {
         for lon in 0..segments {
             let a = lat * ring_verts + lon;
             let b = a + ring_verts;
-            indices.extend_from_slice(&[a as u32, b as u32, (a + 1) as u32]);
-            indices.extend_from_slice(&[b as u32, (b + 1) as u32, (a + 1) as u32]);
+            indices.extend_from_slice(&[a as u32, (a + 1) as u32, b as u32]);
+            indices.extend_from_slice(&[b as u32, (a + 1) as u32, (b + 1) as u32]);
         }
     }
 
@@ -3646,8 +3644,8 @@ fn build_hemisphere(radius: f32, capped: bool, detail: ShapeDetail) -> Mesh {
         for i in 0..segments {
             indices.extend_from_slice(&[
                 cap_center,
-                cap_center + 2 + i as u32,
                 cap_center + 1 + i as u32,
+                cap_center + 2 + i as u32,
             ]);
         }
     }
@@ -3692,53 +3690,89 @@ fn build_torus(radius: f32, thickness: f32, start: f32, span: f32, detail: Shape
         for j in 0..minor_segments {
             let a = i * ring_verts + j;
             let b = a + ring_verts;
-            indices.extend_from_slice(&[a as u32, b as u32, (a + 1) as u32]);
-            indices.extend_from_slice(&[b as u32, (b + 1) as u32, (a + 1) as u32]);
+            indices.extend_from_slice(&[a as u32, (a + 1) as u32, b as u32]);
+            indices.extend_from_slice(&[b as u32, (a + 1) as u32, (b + 1) as u32]);
         }
     }
 
     // Cap the tube ends when the arc is partial (span < TAU)
     if span < std::f32::consts::TAU - 1e-6 {
-        // Start cap - fan from center of first ring
-        let start_center = vertices.len();
-        // Compute center of the tube cross-section at start angle
+        let sign = if span >= 0.0 { 1.0 } else { -1.0 };
+
+        // Start cap - outward normal opposes the initial sweep tangent (-sin, 0, cos) * sign
+        let start_center = vertices.len() as u32;
         let cos_start = start.cos();
         let sin_start = start.sin();
         let center_pos = Vec3::new(radius * cos_start, 0.0, radius * sin_start);
-        let center_normal = Vec3::new(cos_start, 0.0, sin_start);
+        let start_normal = Vec3::new(sin_start * sign, 0.0, -cos_start * sign);
         vertices.push(center_pos);
-        normals.push(center_normal);
+        normals.push(start_normal);
         uvs.push(Vec2::new(0.5, 0.5));
 
         for j in 0..=minor_segments {
-            let _v = j as f32 / minor_segments as f32;
-            let _phi = _v * 2.0 * PI;
-            // Order: outer ring vertices in CCW order
-            indices.extend_from_slice(&[
-                start_center as u32,
-                j as u32,
-                (j + 1) as u32 % (minor_segments + 1) as u32,
-            ]);
+            let phi = j as f32 * 2.0 * PI / minor_segments as f32;
+            let (sin_p, cos_p) = phi.sin_cos();
+            vertices.push(Vec3::new(
+                (radius + thickness * cos_p) * cos_start,
+                thickness * sin_p,
+                (radius + thickness * cos_p) * sin_start,
+            ));
+            normals.push(start_normal);
+            uvs.push(Vec2::new(0.5 + cos_p * 0.5, 0.5 + sin_p * 0.5));
         }
 
-        // End cap - fan from center of last ring
-        let end_center = vertices.len();
+        for j in 0..minor_segments as u32 {
+            if span >= 0.0 {
+                indices.extend_from_slice(&[
+                    start_center,
+                    start_center + 2 + j,
+                    start_center + 1 + j,
+                ]);
+            } else {
+                indices.extend_from_slice(&[
+                    start_center,
+                    start_center + 1 + j,
+                    start_center + 2 + j,
+                ]);
+            }
+        }
+
+        // End cap - outward normal matches the final sweep tangent (-sin, 0, cos) * sign
+        let end_center = vertices.len() as u32;
         let cos_end = (start + span).cos();
         let sin_end = (start + span).sin();
         let end_center_pos = Vec3::new(radius * cos_end, 0.0, radius * sin_end);
-        let end_center_normal = Vec3::new(cos_end, 0.0, sin_end);
+        let end_normal = Vec3::new(-sin_end * sign, 0.0, cos_end * sign);
         vertices.push(end_center_pos);
-        normals.push(end_center_normal);
+        normals.push(end_normal);
         uvs.push(Vec2::new(0.5, 0.5));
 
-        let last_ring_start = major_segments * ring_verts;
-        for j in 0..minor_segments {
-            // Reverse winding for end cap (facing outward)
-            indices.extend_from_slice(&[
-                end_center as u32,
-                (last_ring_start + j + 1) as u32,
-                (last_ring_start + j) as u32,
-            ]);
+        for j in 0..=minor_segments {
+            let phi = j as f32 * 2.0 * PI / minor_segments as f32;
+            let (sin_p, cos_p) = phi.sin_cos();
+            vertices.push(Vec3::new(
+                (radius + thickness * cos_p) * cos_end,
+                thickness * sin_p,
+                (radius + thickness * cos_p) * sin_end,
+            ));
+            normals.push(end_normal);
+            uvs.push(Vec2::new(0.5 + cos_p * 0.5, 0.5 + sin_p * 0.5));
+        }
+
+        for j in 0..minor_segments as u32 {
+            if span >= 0.0 {
+                indices.extend_from_slice(&[
+                    end_center,
+                    end_center + 1 + j,
+                    end_center + 2 + j,
+                ]);
+            } else {
+                indices.extend_from_slice(&[
+                    end_center,
+                    end_center + 2 + j,
+                    end_center + 1 + j,
+                ]);
+            }
         }
     }
 
@@ -3814,7 +3848,7 @@ fn build_rounded_loft(
         };
         for s in 0..=steps {
             let a = a_in + delta * s as f32 / steps.max(1) as f32;
-            profile.push((x / cos_half, y, a.cos(), a.sin()));
+            profile.push((x / cos_half, y, a.cos().max(0.0), a.sin()));
         }
     }
 
@@ -4005,8 +4039,8 @@ fn build_regular_prism(
     for i in 0..sides {
         indices.extend_from_slice(&[
             top_center,
-            top_center + 1 + i as u32,
             top_center + 2 + i as u32,
+            top_center + 1 + i as u32,
         ]);
     }
 
@@ -4030,8 +4064,8 @@ fn build_regular_prism(
     for i in 0..sides {
         indices.extend_from_slice(&[
             bottom_center,
-            bottom_center + 2 + i as u32,
             bottom_center + 1 + i as u32,
+            bottom_center + 2 + i as u32,
         ]);
     }
 
@@ -4057,10 +4091,10 @@ fn build_pyramid(sides: u32, radius: f32, height: f32, _detail: ShapeDetail) -> 
         let base_i_pos = Vec3::new(base_i.cos() * radius, -half_h, base_i.sin() * radius);
         let base_next_pos = Vec3::new(base_next.cos() * radius, -half_h, base_next.sin() * radius);
 
-        // Compute face normal from cross product of two edges
+        // Compute outward face normal from cross product of two edges
         let edge1 = base_i_pos - apex;
         let edge2 = base_next_pos - apex;
-        let face_normal = edge1.cross(edge2).normalize();
+        let face_normal = edge2.cross(edge1).normalize_or(Vec3::Y);
 
         let base_idx = vertices.len() as u32;
 
@@ -4079,8 +4113,8 @@ fn build_pyramid(sides: u32, radius: f32, height: f32, _detail: ShapeDetail) -> 
         normals.push(face_normal);
         uvs.push(Vec2::new((i + 1) as f32 / sides as f32, 0.0));
 
-        // Triangle: apex, base_i, base_next
-        indices.extend_from_slice(&[base_idx, base_idx + 1, base_idx + 2]);
+        // Outward CCW triangle: apex, base_next, base_i
+        indices.extend_from_slice(&[base_idx, base_idx + 2, base_idx + 1]);
     }
 
     // Base cap - separate vertices with downward normal
@@ -4103,8 +4137,8 @@ fn build_pyramid(sides: u32, radius: f32, height: f32, _detail: ShapeDetail) -> 
     for i in 0..sides {
         indices.extend_from_slice(&[
             base_center,
-            base_center + 2 + i as u32,
             base_center + 1 + i as u32,
+            base_center + 2 + i as u32,
         ]);
     }
 
@@ -4654,11 +4688,14 @@ fn build_tapered_cylinder(
     let half_h = height / 2.0;
 
     // Generate side vertices (bottom and top rings)
+    let slope_ny = bottom_radius - top_radius;
     for i in 0..=segments {
         let angle = i as f32 * 2.0 * PI / segments as f32;
         let cos_a = angle.cos();
         let sin_a = angle.sin();
         let u = i as f32 / segments as f32;
+        let side_normal = Vec3::new(cos_a * height, slope_ny, sin_a * height)
+            .normalize_or(Vec3::new(cos_a, 0.0, sin_a));
 
         // Bottom ring
         vertices.push(Vec3::new(
@@ -4666,14 +4703,12 @@ fn build_tapered_cylinder(
             -half_h,
             sin_a * bottom_radius,
         ));
-        let bn = Vec3::new(cos_a, 0.0, sin_a).normalize();
-        normals.push(bn);
+        normals.push(side_normal);
         uvs.push(Vec2::new(u, 0.0));
 
         // Top ring
         vertices.push(Vec3::new(cos_a * top_radius, half_h, sin_a * top_radius));
-        let tn = Vec3::new(cos_a, 0.0, sin_a).normalize();
-        normals.push(tn);
+        normals.push(side_normal);
         uvs.push(Vec2::new(u, 1.0));
     }
 
@@ -4683,45 +4718,56 @@ fn build_tapered_cylinder(
         let b2 = ((i + 1) * 2) as u32;
         let t1 = (i * 2 + 1) as u32;
         let t2 = ((i + 1) * 2 + 1) as u32;
-        // Compute proper normal for this face
-        let angle1 = i as f32 * 2.0 * PI / segments as f32;
-        let angle2 = (i + 1) as f32 * 2.0 * PI / segments as f32;
-        let mid_angle = (angle1 + angle2) / 2.0;
-        // Normal points outward, slightly tilted
-        let dx = mid_angle.cos() * top_radius - mid_angle.cos() * bottom_radius;
-        let dy = height;
-        let dz = mid_angle.sin() * top_radius - mid_angle.sin() * bottom_radius;
-        let side_normal = Vec3::new(dx, dy, dz).normalize();
-        // Override normals for this face's vertices
-        normals[b1 as usize] = side_normal;
-        normals[b2 as usize] = side_normal;
-        normals[t1 as usize] = side_normal;
-        normals[t2 as usize] = side_normal;
-
-        indices.extend_from_slice(&[b1, t1, b2]);
-        indices.extend_from_slice(&[b2, t1, t2]);
+        if bottom_radius > 0.0 {
+            indices.extend_from_slice(&[b1, t1, b2]);
+        }
+        if top_radius > 0.0 {
+            indices.extend_from_slice(&[b2, t1, t2]);
+        }
     }
 
-    // Bottom cap (pointing down)
-    let bottom_center_idx = vertices.len() as u32;
-    vertices.push(Vec3::new(0.0, -half_h, 0.0));
-    normals.push(Vec3::new(0.0, -1.0, 0.0));
-    uvs.push(Vec2::new(0.5, 0.5));
-    for i in 0..segments {
-        let i1 = (i * 2) as u32;
-        let i2 = ((i + 1) * 2) as u32;
-        indices.extend_from_slice(&[bottom_center_idx, i1, i2]);
+    // Bottom cap (dedicated vertices pointing down)
+    if bottom_radius > 0.0 {
+        let bottom_center_idx = vertices.len() as u32;
+        vertices.push(Vec3::new(0.0, -half_h, 0.0));
+        normals.push(Vec3::new(0.0, -1.0, 0.0));
+        uvs.push(Vec2::new(0.5, 0.5));
+        for i in 0..=segments {
+            let angle = i as f32 * 2.0 * PI / segments as f32;
+            let (sin_a, cos_a) = angle.sin_cos();
+            vertices.push(Vec3::new(cos_a * bottom_radius, -half_h, sin_a * bottom_radius));
+            normals.push(Vec3::new(0.0, -1.0, 0.0));
+            uvs.push(Vec2::new(0.5 + cos_a * 0.5, 0.5 + sin_a * 0.5));
+        }
+        for i in 0..segments as u32 {
+            indices.extend_from_slice(&[
+                bottom_center_idx,
+                bottom_center_idx + 1 + i,
+                bottom_center_idx + 2 + i,
+            ]);
+        }
     }
 
-    // Top cap (pointing up)
-    let top_center_idx = vertices.len() as u32;
-    vertices.push(Vec3::new(0.0, half_h, 0.0));
-    normals.push(Vec3::new(0.0, 1.0, 0.0));
-    uvs.push(Vec2::new(0.5, 0.5));
-    for i in 0..segments {
-        let i1 = (i * 2 + 1) as u32;
-        let i2 = ((i + 1) * 2 + 1) as u32;
-        indices.extend_from_slice(&[top_center_idx, i2, i1]);
+    // Top cap (dedicated vertices pointing up)
+    if top_radius > 0.0 {
+        let top_center_idx = vertices.len() as u32;
+        vertices.push(Vec3::new(0.0, half_h, 0.0));
+        normals.push(Vec3::new(0.0, 1.0, 0.0));
+        uvs.push(Vec2::new(0.5, 0.5));
+        for i in 0..=segments {
+            let angle = i as f32 * 2.0 * PI / segments as f32;
+            let (sin_a, cos_a) = angle.sin_cos();
+            vertices.push(Vec3::new(cos_a * top_radius, half_h, sin_a * top_radius));
+            normals.push(Vec3::new(0.0, 1.0, 0.0));
+            uvs.push(Vec2::new(0.5 + cos_a * 0.5, 0.5 + sin_a * 0.5));
+        }
+        for i in 0..segments as u32 {
+            indices.extend_from_slice(&[
+                top_center_idx,
+                top_center_idx + 2 + i,
+                top_center_idx + 1 + i,
+            ]);
+        }
     }
 
     build_mesh(vertices, normals, uvs, indices)
@@ -8982,5 +9028,275 @@ mod opening_tests {
         let a = Shape::sweep_frames(profile.clone(), &frames, opts.clone());
         let b = Shape::sweep_with_frames(profile, &frames, opts);
         assert_eq!(a, b, "sweep_with_frames should produce identical shape to sweep_frames");
+    }
+}
+
+#[cfg(test)]
+mod closed_3d_winding_tests {
+    use super::*;
+    use bevy::math::DVec3;
+    use bevy::render::mesh::{Indices, VertexAttributeValues};
+    use proptest::prelude::*;
+    use std::f32::consts::TAU;
+
+    fn extract_mesh_data(mesh: &Mesh) -> (Vec<Vec3>, Vec<Vec3>, Vec<u32>) {
+        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(v)) => {
+                v.iter().map(|p| Vec3::from_array(*p)).collect()
+            }
+            other => panic!("expected Float32x3 positions, got {other:?}"),
+        };
+        let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(v)) => {
+                v.iter().map(|n| Vec3::from_array(*n)).collect()
+            }
+            other => panic!("expected Float32x3 normals, got {other:?}"),
+        };
+        let indices = match mesh.indices() {
+            Some(Indices::U32(i)) => i.clone(),
+            Some(Indices::U16(i)) => i.iter().map(|&x| u32::from(x)).collect(),
+            None => panic!("expected indexed mesh"),
+        };
+        (positions, normals, indices)
+    }
+
+    /// Asserts that a closed 3D mesh has:
+    /// 1. Finite positions and finite unit-length vertex normals.
+    /// 2. Positive signed volume: `(1/6) * sum(p0 . (p1 x p2)) > 0`.
+    /// 3. Zero net surface area vector (`sum((p1 - p0) x (p2 - p0)) ~= 0`), proving
+    ///    all caps/sides close without missing or backward-wound faces.
+    /// 4. Outward winding-normal agreement (`((p1 - p0) x (p2 - p0)) . (n0 + n1 + n2) > 0`)
+    ///    on every non-degenerate triangle.
+    fn assert_closed_outward(shape: &Shape, label: &str) -> f64 {
+        let mesh = shape.build();
+        let (positions, normals, indices) = extract_mesh_data(&mesh);
+        assert!(!positions.is_empty(), "{label}: empty vertices");
+        assert_eq!(positions.len(), normals.len(), "{label}: normal count mismatch");
+        assert_eq!(indices.len() % 3, 0, "{label}: non-triangle index count");
+        assert!(!indices.is_empty(), "{label}: empty indices");
+
+        for (i, p) in positions.iter().enumerate() {
+            assert!(p.is_finite(), "{label}: non-finite position at vertex {i}: {p:?}");
+        }
+        for (i, n) in normals.iter().enumerate() {
+            assert!(n.is_finite(), "{label}: non-finite normal at vertex {i}: {n:?}");
+            let len = n.length();
+            assert!(
+                (len - 1.0).abs() < 1e-3,
+                "{label}: non-unit normal at vertex {i}: {n:?} (len={len})"
+            );
+        }
+
+        let bounds = mesh_bounds(&mesh);
+        let scale = bounds.size().max_element().max(1e-3);
+        let degen_area_sq = f64::from(scale).powi(4) * 1e-14;
+
+        let mut signed_vol_6 = 0.0_f64;
+        let mut area_vector_sum = DVec3::ZERO;
+        let mut total_area_2 = 0.0_f64;
+        let mut non_degenerate = 0usize;
+        let mut backward = 0usize;
+
+        for tri in indices.chunks_exact(3) {
+            let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let a = positions[ia].as_dvec3();
+            let b = positions[ib].as_dvec3();
+            let c = positions[ic].as_dvec3();
+
+            let cross = (b - a).cross(c - a);
+            signed_vol_6 += a.dot(cross);
+            area_vector_sum += cross;
+            let len_sq = cross.length_squared();
+            total_area_2 += len_sq.sqrt();
+
+            if len_sq <= degen_area_sq {
+                continue;
+            }
+            non_degenerate += 1;
+
+            let n_sum = (normals[ia] + normals[ib] + normals[ic]).as_dvec3();
+            if cross.dot(n_sum) <= 0.0 {
+                backward += 1;
+            }
+        }
+
+        let signed_volume = signed_vol_6 / 6.0;
+        assert!(non_degenerate > 0, "{label}: all triangles degenerate");
+        assert_eq!(
+            backward, 0,
+            "{label}: {backward}/{non_degenerate} triangles wound opposite vertex normals"
+        );
+        assert!(
+            signed_volume > 0.0,
+            "{label}: expected positive signed volume, got {signed_volume}"
+        );
+        // Divergence theorem check: closed orientable polyhedra sum oriented face normals to 0.
+        // Rounded lofts intentionally cull collapsed-edge/pole 1-ULP slivers via
+        // `min_area_sq = 1e-10 * reach^4`, whose relative area scales with aspect ratio.
+        let is_rounded_loft = matches!(
+            shape.kind,
+            ShapeKind::Cone { roundness, .. }
+                | ShapeKind::Pyramid { roundness, .. }
+                | ShapeKind::RegularPrism { roundness, .. }
+                if roundness > 0.0
+        );
+        let min_dim = bounds.size().min_element().max(1e-3);
+        let aspect = f64::from((scale / min_dim).max(1.0));
+        let max_residual = if is_rounded_loft { 1e-3 * aspect } else { 1e-5 };
+        let closure_residual = area_vector_sum.length() / total_area_2.max(1e-12);
+        assert!(
+            closure_residual < max_residual,
+            "{label}: open or inconsistently wound boundary (residual={closure_residual}, sum={area_vector_sum:?})"
+        );
+
+        signed_volume
+    }
+
+    #[test]
+    fn all_closed_3d_primitives_have_positive_volume_and_outward_winding() {
+        let details = [
+            ShapeDetail::Minimal,
+            ShapeDetail::Low,
+            ShapeDetail::Medium,
+            ShapeDetail::High,
+            ShapeDetail::Extreme,
+        ];
+
+        for detail in details {
+            let cases: Vec<(&str, Shape)> = vec![
+                ("cuboid_sharp", Shape::cuboid(Vec3::new(1.2, 0.8, 1.5), 0.0, detail)),
+                ("cuboid_rounded", Shape::cuboid(Vec3::new(1.2, 0.8, 1.5), 0.4, detail)),
+                ("cuboid_full_round", Shape::cuboid(Vec3::splat(1.0), 1.0, detail)),
+                ("sphere", Shape::sphere(1.0, detail)),
+                ("ellipsoid", Shape::ellipsoid(Vec3::new(1.0, 1.6, 2.2), detail)),
+                ("cylinder", Shape::cylinder(0.8, 2.0, detail)),
+                ("tapered_cylinder", Shape::tapered_cylinder(0.4, 0.9, 1.8, detail)),
+                ("tapered_cylinder_inverted", Shape::tapered_cylinder(0.9, 0.4, 1.8, detail)),
+                ("tapered_cylinder_equal", Shape::tapered_cylinder(0.7, 0.7, 1.5, detail)),
+                ("capsule_tall", Shape::capsule(0.4, 2.0, detail)),
+                ("capsule_sphere_limit", Shape::capsule(0.5, 0.8, detail)),
+                ("hemisphere_capped", Shape::hemisphere(1.0, true, detail)),
+                ("cone", Shape::cone(0.9, 1.8, detail)),
+                ("rounded_cone", Shape::rounded_cone(0.9, 1.8, 0.5, detail)),
+                ("pyramid_3", Shape::pyramid(3, 1.0, 1.5, detail)),
+                ("pyramid_4", Shape::pyramid(4, 1.0, 1.5, detail)),
+                ("pyramid_6", Shape::pyramid(6, 1.0, 1.5, detail)),
+                ("rounded_pyramid_3", Shape::rounded_pyramid(3, 1.0, 1.5, 0.4, detail)),
+                ("rounded_pyramid_4", Shape::rounded_pyramid(4, 1.0, 1.5, 0.4, detail)),
+                ("regular_prism_3", Shape::regular_prism(3, 1.0, 1.5, 0.0, detail)),
+                ("regular_prism_4", Shape::regular_prism(4, 1.0, 1.5, 0.0, detail)),
+                ("regular_prism_6", Shape::regular_prism(6, 1.0, 1.5, 0.0, detail)),
+                ("rounded_prism_3", Shape::regular_prism(3, 1.0, 1.5, 0.4, detail)),
+                ("rounded_prism_6", Shape::regular_prism(6, 1.0, 1.5, 0.4, detail)),
+                ("torus_full", Shape::torus(1.2, 0.35, 0.0, TAU, detail)),
+                ("torus_half", Shape::torus(1.2, 0.35, 0.25, PI, detail)),
+                (
+                    "extruded_polygon_sharp",
+                    Shape::extruded_polygon(
+                        vec![
+                            Vec2::new(-1.0, -0.8),
+                            Vec2::new(1.0, -0.8),
+                            Vec2::new(0.8, 0.9),
+                            Vec2::new(-0.7, 1.0),
+                        ],
+                        0.6,
+                        0.0,
+                        detail,
+                    ),
+                ),
+                (
+                    "extruded_polygon_beveled_holed",
+                    Shape::extruded_polygon_with_options(
+                        vec![
+                            Vec2::new(-1.0, -1.0),
+                            Vec2::new(1.0, -1.0),
+                            Vec2::new(1.0, 1.0),
+                            Vec2::new(-1.0, 1.0),
+                        ],
+                        vec![vec![
+                            Vec2::new(-0.3, -0.3),
+                            Vec2::new(0.3, -0.3),
+                            Vec2::new(0.3, 0.3),
+                            Vec2::new(-0.3, 0.3),
+                        ]],
+                        None,
+                        0.6,
+                        0.35,
+                        detail,
+                    ),
+                ),
+            ];
+
+            for (name, shape) in &cases {
+                assert_closed_outward(shape, &format!("{name}@{detail:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn analytical_volumes_match_discretized_closed_primitives() {
+        let d = ShapeDetail::Extreme;
+
+        // Exact polyhedral volumes (discretization-exact for flat-faced polyhedra):
+        let box_v = assert_closed_outward(&Shape::cuboid(Vec3::new(2.0, 3.0, 4.0), 0.0, d), "box");
+        assert!((box_v - 24.0).abs() < 1e-4, "box volume {box_v}");
+
+        // Square prism inscribed in radius r=1 (side = sqrt(2), base area = 2, height = 3 -> V = 6)
+        let prism_v = assert_closed_outward(&Shape::regular_prism(4, 1.0, 3.0, 0.0, d), "prism4");
+        assert!((prism_v - 6.0).abs() < 1e-4, "prism4 volume {prism_v}");
+
+        // Square pyramid inscribed in radius r=1 (base area = 2, height = 3 -> V = 2)
+        let pyr_v = assert_closed_outward(&Shape::pyramid(4, 1.0, 3.0, d), "pyramid4");
+        assert!((pyr_v - 2.0).abs() < 1e-4, "pyramid4 volume {pyr_v}");
+
+        // Curved solids approach their analytical volume from below at Extreme (32 segments):
+        let sphere_exact = 4.0 / 3.0 * f64::from(PI);
+        let sphere_v = assert_closed_outward(&Shape::sphere(1.0, d), "sphere");
+        assert!(sphere_v > sphere_exact * 0.97 && sphere_v <= sphere_exact * 1.001, "{sphere_v}");
+
+        let cyl_exact = f64::from(PI) * 2.0;
+        let cyl_v = assert_closed_outward(&Shape::cylinder(1.0, 2.0, d), "cylinder");
+        assert!(cyl_v > cyl_exact * 0.98 && cyl_v <= cyl_exact * 1.001, "{cyl_v}");
+
+        let cone_exact = f64::from(PI) * 2.0 / 3.0;
+        let cone_v = assert_closed_outward(&Shape::cone(1.0, 2.0, d), "cone");
+        assert!(cone_v > cone_exact * 0.98 && cone_v <= cone_exact * 1.001, "{cone_v}");
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_closed_primitives_positive_volume_and_outward_normals(
+            sides in 3u32..=12,
+            r1 in 0.15f32..3.0,
+            r2 in 0.15f32..3.0,
+            h in 0.15f32..4.0,
+            roundness in prop::sample::select(vec![0.0f32, 0.25, 0.6, 1.0]),
+            detail_idx in 0usize..5,
+        ) {
+            let detail = [
+                ShapeDetail::Minimal,
+                ShapeDetail::Low,
+                ShapeDetail::Medium,
+                ShapeDetail::High,
+                ShapeDetail::Extreme,
+            ][detail_idx];
+
+            let pyr = Shape::rounded_pyramid(sides, r1, h, roundness, detail);
+            assert_closed_outward(&pyr, "proptest_pyramid");
+
+            let prism = Shape::regular_prism(sides, r1, h, roundness, detail);
+            assert_closed_outward(&prism, "proptest_prism");
+
+            let cone = Shape::rounded_cone(r1, h, roundness, detail);
+            assert_closed_outward(&cone, "proptest_cone");
+
+            let frustum = Shape::tapered_cylinder(r1, r2, h, detail);
+            assert_closed_outward(&frustum, "proptest_tapered_cylinder");
+
+            let major = r1 + r2 + 0.05;
+            let minor = r1.min(r2) * 0.8;
+            let torus = Shape::torus(major, minor, 0.0, TAU, detail);
+            assert_closed_outward(&torus, "proptest_torus");
+        }
     }
 }
