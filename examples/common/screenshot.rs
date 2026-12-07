@@ -119,11 +119,12 @@ impl AutoScreenshotPlugin {
 
 impl Plugin for AutoScreenshotPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(PostUpdate, position_world_labels.after(TransformSystems::Propagate));
+
         // No-op on WASM - screenshots are only for headless CI builds
         if cfg!(target_arch = "wasm32") {
             return;
         }
-        app.add_systems(PostUpdate, position_world_labels.after(TransformSystems::Propagate));
 
         // Only enable when DSD_SCREENSHOT is set
         if std::env::var("DSD_SCREENSHOT").is_err() {
