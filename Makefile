@@ -28,10 +28,13 @@ pbr_example_appearance = 1
 pbr_example_deformation = 1
 pbr_example_retained = 1
 
-.PHONY: $(EXAMPLES) all-examples screenshots clean
+.PHONY: $(EXAMPLES) all-examples book screenshots clean
 
 all-examples:
 	cargo build --examples
+
+book:
+	mdbook build book
 
 $(EXAMPLES):
 	cargo run --example $@

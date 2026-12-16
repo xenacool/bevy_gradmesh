@@ -23,7 +23,7 @@ fn ellipsoid() -> Shape {
 }
 ```
 
-### Cuboid
+### Cuboid & Chamfered Cuboid
 ```rust
 # use bevy::prelude::*;
 # use bevy_gradmesh::{Shape, ShapeDetail};
@@ -32,8 +32,24 @@ fn cuboid() -> Shape {
     let roundness = 0.2;
     Shape::cuboid(Vec3::new(1.0, 2.0, 1.0), roundness, ShapeDetail::Medium)
 }
+
+fn chamfered_cuboid() -> Shape {
+    let radius = 0.08;
+    Shape::chamfered_cuboid(Vec3::new(2.0, 0.4, 1.0), radius, ShapeDetail::Medium)
+}
 ```
-The `roundness` parameter (0.0 to 1.0) creates rounded edges. At 0.0, produces a sharp box.
+The `roundness` parameter (0.0 to 1.0) creates uniform physical-radius rounded edges across all axes (capped at `0.25 * size.min_element()`). At 0.0, produces a sharp box. Use `Shape::chamfered_cuboid` when you want to specify the physical bevel radius directly.
+
+### Box Frame
+```rust
+# use bevy::prelude::*;
+# use bevy_gradmesh::Shape;
+# fn main() {}
+fn box_frame() -> Shape {
+    Shape::box_frame(Vec3::new(2.0, 1.2, 1.0), 0.08)
+}
+```
+A watertight, outward-wound 12-edge 3D wireframe cuboid with physical bar `thickness`. Useful for bounding-box cages, selection frames, and architectural outlines.
 
 ### Cylinder
 ```rust
@@ -340,6 +356,20 @@ fn bezier_curve() -> Shape {
 }
 ```
 Supports linear (2 points), quadratic (3 points), and cubic (4+ points) Bézier curves rendered as tubes.
+
+### Metric Box-Projected UVs & Analytic Tangents
+```rust
+# use bevy::prelude::*;
+# use bevy_gradmesh::{Shape, ShapeDetail, apply_box_projected_uvs, compute_analytic_tangents};
+# fn main() {}
+fn textured_slab() -> Mesh {
+    let mut mesh = Shape::cuboid(Vec3::new(2.0, 0.04, 0.5), 0.0, ShapeDetail::Minimal).build();
+    apply_box_projected_uvs(&mut mesh, 0.5, Vec3::ONE);
+    compute_analytic_tangents(&mut mesh, Vec3::ONE);
+    mesh
+}
+```
+`apply_box_projected_uvs` replaces `ATTRIBUTE_UV_0` with triplanar UVs at uniform physical texel density (`1.0` UV unit per `tile_size`, with optional non-uniform `scale`). `compute_analytic_tangents` populates finite, unit-length orthonormal `ATTRIBUTE_TANGENT` vectors (with smooth fallbacks at spherical poles) without requiring `bevy_mesh/mikktspace`.
 
 ## Shape Morphing
 

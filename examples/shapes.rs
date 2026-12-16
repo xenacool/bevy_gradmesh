@@ -155,7 +155,7 @@ fn setup(
 
     // Row 1: Basic shapes (y = 0.5)
     let y1 = 0.5;
-    let r1_xs = [-4.0, -2.0, 0.0, 2.0, 4.0];
+    let r1_xs = [-4.5, -2.7, -0.9, 0.9, 2.7, 4.5];
 
     // Sphere
     add_shape(
@@ -187,14 +187,24 @@ fn setup(
         "Cuboid".to_string(),
     );
 
-    // Rounded Cuboid
+    // Chamfered Cuboid (uniform physical bevel on non-cubic dimensions)
     add_shape(
         &mut commands,
         &mut meshes,
         &mat(0.9, 0.6, 0.3),
-        Shape::cuboid(Vec3::new(0.55, 0.55, 0.55), 0.25, ShapeDetail::High),
+        Shape::chamfered_cuboid(Vec3::new(0.75, 0.35, 0.48), 0.06, ShapeDetail::High),
         Vec3::new(r1_xs[3], y1, 0.0),
-        "Rounded Cuboid".to_string(),
+        "Chamfered Cuboid".to_string(),
+    );
+
+    // Box Frame (watertight 12-edge cage)
+    add_shape(
+        &mut commands,
+        &mut meshes,
+        &mat(0.25, 0.85, 0.75),
+        Shape::box_frame(Vec3::new(0.65, 0.55, 0.55), 0.075),
+        Vec3::new(r1_xs[4], y1, 0.0),
+        "Box Frame".to_string(),
     );
 
     // Cylinder
@@ -203,7 +213,7 @@ fn setup(
         &mut meshes,
         &mat(0.6, 0.3, 0.9),
         Shape::cylinder(0.28, 0.6, ShapeDetail::High),
-        Vec3::new(r1_xs[4], y1, 0.0),
+        Vec3::new(r1_xs[5], y1, 0.0),
         "Cylinder".to_string(),
     );
 

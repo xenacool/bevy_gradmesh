@@ -666,3 +666,199 @@ mod pbr_material {
         }
     }
 }
+
+#[cfg(test)]
+mod gradient_shader_tests {
+    use super::*;
+    use bevy::math::{Mat4, Quat, Vec3};
+
+    /// Mirror of `compute_gradient_progress_material` in `src/shader/gradmesh.wesl`.
+    fn eval_gradient_progress(
+        color_mode: i32,
+        direction: Vec3,
+        local_dir: bool,
+        world_center: Vec4,
+        world_from_local: Mat4,
+        world_pos: Vec3,
+    ) -> f32 {
+        if color_mode == 0 {
+            return 0.0;
+        }
+        let mut dir = direction;
+        if local_dir {
+            let rotated = world_from_local.x_axis.truncate() * dir.x
+                + world_from_local.y_axis.truncate() * dir.y
+                + world_from_local.z_axis.truncate() * dir.z;
+            dir = rotated.normalize();
+        }
+        let has_explicit_bounds = !(world_center.x == 0.0
+            && world_center.y == 0.0
+            && world_center.z == 0.0
+            && world_center.w == 0.0);
+
+        if color_mode == 1 {
+            let normalized_dir = dir.normalize();
+            let (object_pos, half_range) = if has_explicit_bounds {
+                let half_extent = if world_center.w > 0.0 {
+                    world_center.w
+                } else {
+                    0.5
+                };
+                let hr = (normalized_dir.abs().dot(Vec3::splat(half_extent))).max(1e-5);
+                (
+                    world_pos - Vec3::new(world_center.x, world_center.y, world_center.z),
+                    hr,
+                )
+            } else {
+                let cx = world_from_local.x_axis.truncate();
+                let cy = world_from_local.y_axis.truncate();
+                let cz = world_from_local.z_axis.truncate();
+                let hr = (0.5
+                    * (cx.dot(normalized_dir).abs()
+                        + cy.dot(normalized_dir).abs()
+                        + cz.dot(normalized_dir).abs()))
+                .max(1e-5);
+                (world_pos - world_from_local.w_axis.truncate(), hr)
+            };
+            (object_pos.dot(normalized_dir) / (2.0 * half_range) + 0.5).clamp(0.0, 1.0)
+        } else if color_mode == 2 {
+            if has_explicit_bounds {
+                let half_extent = if world_center.w > 0.0 {
+                    world_center.w
+                } else {
+                    0.5
+                };
+                let object_pos =
+                    world_pos - Vec3::new(world_center.x, world_center.y, world_center.z);
+                (object_pos.length() / (half_extent * std::f32::consts::SQRT_2)).clamp(0.0, 1.0)
+            } else {
+                let p = world_pos - world_from_local.w_axis.truncate();
+                let cx = world_from_local.x_axis.truncate();
+                let cy = world_from_local.y_axis.truncate();
+                let cz = world_from_local.z_axis.truncate();
+                let local_pos = Vec3::new(
+                    p.dot(cx) / cx.length_squared().max(1e-8),
+                    p.dot(cy) / cy.length_squared().max(1e-8),
+                    p.dot(cz) / cz.length_squared().max(1e-8),
+                );
+                (local_pos.length() / (0.5 * std::f32::consts::SQRT_2)).clamp(0.0, 1.0)
+            }
+        } else {
+            0.5
+        }
+    }
+
+    #[test]
+    fn shader_uses_l1_extent_and_per_instance_bounds() {
+        let src = include_str!("shader/gradmesh.wesl");
+        assert!(
+            src.contains("dot(abs(normalized_dir)"),
+            "explicit-bounds L1 projection must use dot(abs(normalized_dir), ...)"
+        );
+        assert!(
+            !src.contains("abs(dot(normalized_dir, vec3<f32>(half_extent"),
+            "broken abs(dot(...)) L1 projection must be removed"
+        );
+        assert!(
+            src.contains("!all(gradmesh.world_center == vec4<f32>(0.0))"),
+            "shader must distinguish unset world_center from explicit bounds"
+        );
+    }
+
+    #[test]
+    fn diagonal_directions_do_not_collapse() {
+        let dirs = [
+            Vec3::new(1.0, -1.0, 0.0).normalize(),
+            Vec3::new(1.0, 0.0, -1.0).normalize(),
+            Vec3::new(0.0, 1.0, -1.0).normalize(),
+            Vec3::new(1.0, 1.0, -2.0).normalize(),
+        ];
+        let xf = Mat4::from_scale_rotation_translation(
+            Vec3::new(3.0, 0.4, 2.0),
+            Quat::IDENTITY,
+            Vec3::new(12.0, -5.0, 8.0),
+        );
+        for d in dirs {
+            // Midpoint of the translated/scaled entity must be 0.5, not clamped to 0 or 1.
+            let center = xf.transform_point3(Vec3::ZERO);
+            let p_mid = eval_gradient_progress(1, d, false, Vec4::default(), xf, center);
+            assert!((p_mid - 0.5).abs() < 1e-5, "dir {d:?}: p_mid={p_mid}");
+
+            // Smooth transition between opposite corners (not a binary step).
+            let p_quarter = eval_gradient_progress(
+                1,
+                d,
+                false,
+                Vec4::default(),
+                xf,
+                xf.transform_point3(d * 0.25),
+            );
+            assert!(
+                p_quarter > 0.55 && p_quarter < 0.95,
+                "dir {d:?}: expected smooth intermediate progress, got {p_quarter}"
+            );
+
+            // Explicit bounds also must not collapse for diagonal directions.
+            let explicit = Vec4::new(12.0, -5.0, 8.0, 2.0);
+            let p_exp = eval_gradient_progress(1, d, false, explicit, xf, center + d * 0.5);
+            assert!(
+                p_exp > 0.55 && p_exp < 0.95,
+                "explicit dir {d:?}: expected smooth progress, got {p_exp}"
+            );
+        }
+    }
+
+    #[test]
+    fn pooled_entities_at_different_transforms_get_full_gradients() {
+        let xf_a = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 0.5, 4.0),
+            Quat::from_rotation_y(0.7),
+            Vec3::new(25.0, 10.0, -15.0),
+        );
+        let xf_b = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.25, 3.0, 1.0),
+            Quat::from_rotation_x(-0.4),
+            Vec3::new(-40.0, -8.0, 30.0),
+        );
+        for xf in [xf_a, xf_b] {
+            // Directional: opposite local corners reach 0.0 and 1.0.
+            let mut min_p = 1.0_f32;
+            let mut max_p = 0.0_f32;
+            for sx in [-0.5_f32, 0.5] {
+                for sy in [-0.5_f32, 0.5] {
+                    for sz in [-0.5_f32, 0.5] {
+                        let wp = xf.transform_point3(Vec3::new(sx, sy, sz));
+                        let p = eval_gradient_progress(1, Vec3::Y, false, Vec4::default(), xf, wp);
+                        min_p = min_p.min(p);
+                        max_p = max_p.max(p);
+                    }
+                }
+            }
+            assert!(min_p < 1e-4, "expected min_p ~ 0, got {min_p}");
+            assert!(max_p > 1.0 - 1e-4, "expected max_p ~ 1, got {max_p}");
+
+            // Radial: center is 0.0, face diagonal is 1.0.
+            let p_center =
+                eval_gradient_progress(2, Vec3::Y, false, Vec4::default(), xf, xf.transform_point3(Vec3::ZERO));
+            let p_edge = eval_gradient_progress(
+                2,
+                Vec3::Y,
+                false,
+                Vec4::default(),
+                xf,
+                xf.transform_point3(Vec3::new(0.5, 0.5, 0.0)),
+            );
+            assert!(p_center < 1e-5, "expected radial center 0, got {p_center}");
+            assert!((p_edge - 1.0).abs() < 1e-4, "expected radial edge 1, got {p_edge}");
+        }
+    }
+
+    #[test]
+    fn explicit_gradient_bounds_override_per_instance_transform() {
+        let xf = Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0));
+        let bounds = Vec4::new(0.0, 0.0, 0.0, 10.0);
+        // Point at world x=5 is inside explicit bounds centered at origin (progress 0.75).
+        let p = eval_gradient_progress(1, Vec3::X, false, bounds, xf, Vec3::new(5.0, 0.0, 0.0));
+        assert!((p - 0.75).abs() < 1e-5, "expected 0.75, got {p}");
+    }
+}

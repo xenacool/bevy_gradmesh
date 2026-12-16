@@ -61,6 +61,7 @@ pub mod material;
 pub mod material2d;
 #[cfg(feature = "pbr")]
 pub mod material_interning;
+pub mod mesh_utils;
 pub mod mix_space;
 pub mod outline;
 pub mod plugin;
@@ -101,6 +102,7 @@ pub use material_interning::{
     warn_excessive_materials,
 };
 pub use material2d::{GradMesh2dPlugin, GradMeshMaterial2d};
+pub use mesh_utils::{apply_box_projected_uvs, compute_analytic_tangents};
 pub use mix_space::MixSpace;
 pub use outline::{arch, blob, rounded_rectangle};
 pub use plugin::{GradMeshMobilePlugin, GradMeshPlugin, MeshCache};

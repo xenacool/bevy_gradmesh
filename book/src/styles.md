@@ -169,21 +169,40 @@ fn custom_style(my_shader_handle: Handle<Shader>) -> Style {
 }
 ```
 
-## PBR Properties
+## PBR Properties, Unlit Mode, and Face Culling
 
-Materials built with `Style::build_material` (the `pbr` feature) extend Bevy's `StandardMaterial`, so they support its PBR properties. The instanced, standalone, `Mesh2d` and SDF 2D backends have no lighting model and ignore them:
+Materials built with `Style::build` / `Style::build_material` (the `pbr` feature) extend Bevy's `StandardMaterial`, so they support PBR roughness, metallic, emissive, unlit rendering, and face culling. The instanced, standalone, `Mesh2d` and SDF 2D backends have no lighting model and ignore PBR lighting fields:
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{GradMeshMaterial, dual_directional};
+# use bevy::render::render_resource::Face;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
-fn pbr_material() -> GradMeshMaterial {
-    let mut mat = dual_directional([0.2, 0.2, 0.8], [0.8, 0.2, 0.2], [0.0, 1.0, 0.0]);
-    mat.base.perceptual_roughness = 0.1; // Polished surface
-    mat.base.metallic = 1.0; // Metallic
-    mat.base.emissive = Color::srgb(1.0, 0.0, 0.0).to_linear(); // Glow
-    mat
+fn pbr_and_unlit_materials() -> (GradMeshMaterial, GradMeshMaterial) {
+    let lit = Style::dual_directional(
+        Color::srgb(0.2, 0.2, 0.8),
+        Color::srgb(0.8, 0.2, 0.2),
+        Vec3::Y,
+    )
+    .with_perceptual_roughness(0.1)
+    .with_metallic(1.0)
+    .with_emissive(Color::srgb(1.0, 0.0, 0.0).to_linear())
+    .with_cull_mode(Some(Face::Back))
+    .build();
+
+    // Unlit bypasses PBR lighting while preserving gradients, patterns, dashes, and blend modes.
+    let unlit = Style::dual_directional(
+        Color::srgb(0.1, 0.6, 0.9),
+        Color::srgb(0.95, 0.85, 0.2),
+        Vec3::new(1.0, -1.0, 0.0),
+    )
+    .with_unlit(true)
+    .build();
+
+    (lit, unlit)
 }
 ```
+
+Pooled 3D gradients automatically derive per-instance bounds from each entity's `Transform` (including non-uniform scales and diagonal directions), so multiple entities at different positions can share a single `GradMeshMaterialPool` handle. Call `with_gradient_bounds` only when you want an explicit world-space override.
 
 *Transparency, emissive glow, metallic surfaces and combinations. Run `cargo run --example pbr_effects` to reproduce it.*

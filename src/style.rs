@@ -8,6 +8,7 @@ use bevy::asset::Assets;
 use bevy::color::{Alpha, Color, LinearRgba};
 use bevy::math::Vec3;
 use bevy::prelude::Shader;
+use bevy::render::render_resource::Face;
 #[cfg(feature = "pbr")]
 use bevy_material::AlphaMode;
 
@@ -262,6 +263,10 @@ pub struct Style {
     pub rim: Option<Rim>,
     /// Colours by world height (`GradMeshMaterial` only), see [`Style::with_height_bands`].
     pub height_bands: Option<HeightBands>,
+    /// Bypass PBR lighting and render exact unshaded colours (`GradMeshMaterial` only).
+    pub unlit: bool,
+    /// Face culling mode (`None` = double-sided, the default; `GradMeshMaterial` only).
+    pub cull_mode: Option<Face>,
 }
 
 impl Style {
@@ -285,6 +290,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -308,6 +315,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -337,6 +346,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -387,6 +398,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -410,6 +423,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -433,6 +448,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -456,6 +473,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -479,6 +498,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -502,6 +523,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -525,6 +548,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -548,6 +573,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -571,6 +598,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -594,6 +623,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -621,6 +652,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
@@ -885,6 +918,24 @@ impl Style {
         self
     }
 
+    /// Enables or disables unlit rendering (`false` by default).
+    ///
+    /// When `true`, `GradMeshMaterial` bypasses PBR lighting and outputs the
+    /// exact gradient/pattern/vertex-colored surface (plus emissive/rim)
+    /// regardless of scene lights.
+    #[must_use]
+    pub fn with_unlit(mut self, unlit: bool) -> Self {
+        self.unlit = unlit;
+        self
+    }
+
+    /// Sets the face culling mode (`None` = double-sided by default).
+    #[must_use]
+    pub fn with_cull_mode(mut self, cull_mode: Option<Face>) -> Self {
+        self.cull_mode = cull_mode;
+        self
+    }
+
     /// Returns true if the built material blends with what is behind it.
     pub fn is_translucent(&self) -> bool {
         match self.blend_mode {
@@ -970,6 +1021,13 @@ impl Style {
             .map(f32::to_bits)
             .hash(&mut h);
         }
+        if let Some(e) = self.emissive {
+            [4.0, e.red, e.green, e.blue, e.alpha]
+                .map(f32::to_bits)
+                .hash(&mut h);
+        }
+        self.unlit.hash(&mut h);
+        self.cull_mode.hash(&mut h);
         self.space.hash(&mut h);
         std::mem::discriminant(&self.shape_type).hash(&mut h);
         if let Some(d) = self.dash {
@@ -1188,6 +1246,8 @@ impl Style {
             pattern_space: near.pattern_space,
             rim,
             height_bands,
+            unlit: near.unlit,
+            cull_mode: near.cull_mode,
         }
     }
 
@@ -1265,6 +1325,8 @@ impl Style {
         if let Some(emissive) = self.emissive {
             material.base.emissive = emissive;
         }
+        material.base.unlit = self.unlit;
+        material.base.cull_mode = self.cull_mode;
         // Encode mix space in flags.w
         material.extension.uniforms.flags.w = self.space.gpu_code();
         material
@@ -2259,5 +2321,47 @@ mod proptest_tests {
                     "roughness out of range: {} at t={}", r, t);
             }
         }
+    }
+
+    #[test]
+    fn cache_hash_distinguishes_emissive_unlit_and_cull_mode() {
+        use bevy::render::render_resource::Face;
+
+        let base = Style::opaque(Color::srgb(0.3, 0.4, 0.5));
+        let e1 = base.clone().with_emissive(LinearRgba::rgb(1.0, 0.0, 0.0));
+        let e2 = base.clone().with_emissive(LinearRgba::rgb(0.0, 1.0, 0.0));
+        assert_ne!(e1.cache_hash(), e2.cache_hash());
+        assert_ne!(base.cache_hash(), e1.cache_hash());
+
+        let unlit = base.clone().with_unlit(true);
+        assert_ne!(base.cache_hash(), unlit.cache_hash());
+
+        let culled = base.clone().with_cull_mode(Some(Face::Back));
+        assert_ne!(base.cache_hash(), culled.cache_hash());
+
+        // Lerp follows nearer endpoint for discrete unlit and cull_mode.
+        assert!(!base.lerp(&unlit, 0.25).unlit);
+        assert!(base.lerp(&unlit, 0.75).unlit);
+        assert_eq!(base.lerp(&culled, 0.25).cull_mode, None);
+        assert_eq!(base.lerp(&culled, 0.75).cull_mode, Some(Face::Back));
+    }
+
+    #[cfg(feature = "pbr")]
+    #[test]
+    fn style_build_propagates_unlit_and_cull_mode() {
+        use bevy::render::render_resource::Face;
+        let mat = Style::opaque(Color::WHITE)
+            .with_unlit(true)
+            .with_cull_mode(Some(Face::Back))
+            .build();
+        assert!(mat.base.unlit);
+        assert_eq!(mat.base.cull_mode, Some(Face::Back));
+    }
+
+    #[test]
+    fn shader_supports_unlit_and_vertex_color_alpha() {
+        let src = include_str!("shader/gradmesh.wesl");
+        assert!(src.contains("STANDARD_MATERIAL_FLAGS_UNLIT_BIT"));
+        assert!(src.contains("alpha_w = alpha_w * in.color.a;"));
     }
 }

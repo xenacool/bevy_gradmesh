@@ -137,11 +137,12 @@ fn setup(
 
     // --- Row 1: Color Modes ---
     let r1_xs = [
-        -col_spacing * 2.2,
-        -col_spacing * 1.1,
-        0.0,
-        col_spacing * 1.1,
-        col_spacing * 2.2,
+        -col_spacing * 2.5,
+        -col_spacing * 1.5,
+        -col_spacing * 0.5,
+        col_spacing * 0.5,
+        col_spacing * 1.5,
+        col_spacing * 2.5,
     ];
 
     // Single (opaque)
@@ -183,13 +184,28 @@ fn setup(
         "Dual Dir (OKLAB)",
     );
 
+    // Unlit diagonal directional gradient (verifies #11 diagonal + #14 unlit)
+    add_shape(
+        &mut commands,
+        &mut materials,
+        &sphere,
+        Style::dual_directional(
+            Color::srgb(0.1, 0.3, 0.95),
+            Color::srgb(1.0, 0.85, 0.1),
+            Vec3::new(1.0, -1.0, 0.0),
+        )
+        .with_unlit(true),
+        Vec3::new(r1_xs[3], origin_y, z0),
+        "Unlit Diagonal",
+    );
+
     // Dual Radial
     add_shape(
         &mut commands,
         &mut materials,
         &disc,
         Style::dual_radial(Color::srgb(0.45, 0.3, 0.75), Color::srgb(1.0, 0.8, 0.9)),
-        Vec3::new(r1_xs[3], origin_y, z0),
+        Vec3::new(r1_xs[4], origin_y, z0),
         "Dual Radial (OKLAB)",
     );
 
@@ -198,8 +214,9 @@ fn setup(
         &mut commands,
         &mut materials,
         &disc,
-        Style::dual_radial(Color::srgb(0.45, 0.3, 0.75), Color::srgb(1.0, 0.8, 0.9)).with_mix_space(MixSpace::Oklch),
-        Vec3::new(r1_xs[4], origin_y, z0),
+        Style::dual_radial(Color::srgb(0.45, 0.3, 0.75), Color::srgb(1.0, 0.8, 0.9))
+            .with_mix_space(MixSpace::Oklch),
+        Vec3::new(r1_xs[5], origin_y, z0),
         "Dual Radial (OKLCH)",
     );
 

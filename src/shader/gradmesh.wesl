@@ -18,6 +18,7 @@ import bevy_pbr::render::{
     mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
+    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     view_transformations::position_world_to_clip,
 };
 
@@ -435,11 +436,12 @@ fn compute_gradient_progress_material(in: VertexOutput) -> f32 {
         return 0.0;
     }
 
+    let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
+
     // `direction.w` selects the direction space: 0 = world (fixed), 1 = local
     // (rotated by the entity's world-from-local transform, so the gradient
     // follows rotated meshes).
     if (gradmesh.direction.w > 0.5) {
-        let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
         let rotated = mat3x3<f32>(
             world_from_local[0].xyz,
             world_from_local[1].xyz,
@@ -448,22 +450,42 @@ fn compute_gradient_progress_material(in: VertexOutput) -> f32 {
         dir = normalize(rotated);
     }
 
-    // Object-space position: world position minus the shape's world center.
-    let object_pos = in.world_position.xyz - gradmesh.world_center.xyz;
-    // `world_center.w` optionally carries the gradient half-extent (0 = default 0.5).
-    let half_extent = select(0.5, gradmesh.world_center.w, gradmesh.world_center.w > 0.0);
+    let has_explicit_bounds = !all(gradmesh.world_center == vec4<f32>(0.0));
 
     if (color_mode == 1) {
         // Directional gradient: project object-space position onto the gradient
-        // direction, normalized by the shape's half-extent (0.5 for unit shapes).
+        // direction, normalized by the shape's half-extent along `normalized_dir`.
         let normalized_dir = normalize(dir);
-        let half_range = max(abs(dot(normalized_dir, vec3<f32>(half_extent, half_extent, half_extent))), 0.00001);
+        var object_pos: vec3<f32>;
+        var half_range: f32;
+        if (has_explicit_bounds) {
+            object_pos = in.world_position.xyz - gradmesh.world_center.xyz;
+            let half_extent = select(0.5, gradmesh.world_center.w, gradmesh.world_center.w > 0.0);
+            half_range = max(dot(abs(normalized_dir), vec3<f32>(half_extent, half_extent, half_extent)), 0.00001);
+        } else {
+            object_pos = in.world_position.xyz - world_from_local[3].xyz;
+            half_range = max(
+                0.5 * (
+                    abs(dot(world_from_local[0].xyz, normalized_dir))
+                    + abs(dot(world_from_local[1].xyz, normalized_dir))
+                    + abs(dot(world_from_local[2].xyz, normalized_dir))
+                ),
+                0.00001,
+            );
+        }
         let progress = dot(object_pos, normalized_dir) / (2.0 * half_range) + 0.5;
         return clamp(progress, 0.0, 1.0);
     } else if (color_mode == 2) {
         // Radial gradient: distance from shape center, normalized by half-extent.
-        let dist = length(object_pos);
-        return clamp(dist / (half_extent * 1.41421356), 0.0, 1.0);
+        if (has_explicit_bounds) {
+            let object_pos = in.world_position.xyz - gradmesh.world_center.xyz;
+            let half_extent = select(0.5, gradmesh.world_center.w, gradmesh.world_center.w > 0.0);
+            let dist = length(object_pos);
+            return clamp(dist / (half_extent * 1.41421356), 0.0, 1.0);
+        } else {
+            let dist = length(local_position(in));
+            return clamp(dist / (0.5 * 1.41421356), 0.0, 1.0);
+        }
     }
 
     return 0.5;
@@ -617,7 +639,14 @@ fn fragment(
 @if(PREPASS_PIPELINE) {
     out = deferred_output(in, pbr_input);
 } @else {
-    out.color = apply_pbr_lighting(pbr_input);
+    if ((pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
+        out.color = apply_pbr_lighting(pbr_input);
+    } else {
+        out.color = vec4<f32>(
+            pbr_input.material.base_color.rgb + pbr_input.material.emissive.rgb,
+            pbr_input.material.base_color.a,
+        );
+    }
 
     // Gradient alpha blends between both colours along the gradient.
     var alpha_w = gradmesh.color.w;
@@ -626,6 +655,9 @@ fn fragment(
     } else if (gradmesh.flags.x > 0.5) {
         alpha_w = mix(gradmesh.color.w, gradmesh.secondary_color.w, progress);
     }
+@if(VERTEX_COLORS) {
+    alpha_w = alpha_w * in.color.a;
+}
     let blended = apply_blend_mode(out.color.rgb, in.position.xy, gradmesh.flags, alpha_w);
     out.color = blended;
 

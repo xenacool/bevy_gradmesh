@@ -19,7 +19,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use bevy::asset::{AssetId, Assets, Handle};
+use bevy::color::LinearRgba;
 use bevy::ecs::prelude::{Local, Resource};
+use bevy::render::render_resource::Face;
+use bevy_material::AlphaMode;
 
 use crate::material::{GradMeshExtension, GradMeshMaterial, GradMeshUniformBuffer, Vec4};
 use crate::style::Style;
@@ -52,10 +55,22 @@ pub struct GradMeshMaterialKey {
     pub bands: [Vec4; 4],
     /// Height-band start heights.
     pub band_heights: Vec4,
+    /// `StandardMaterial::perceptual_roughness`.
+    pub perceptual_roughness: f32,
+    /// `StandardMaterial::metallic`.
+    pub metallic: f32,
+    /// `StandardMaterial::emissive` as linear `[r, g, b, a]`.
+    pub emissive: Vec4,
+    /// `StandardMaterial::alpha_mode`.
+    pub alpha_mode: AlphaMode,
+    /// `StandardMaterial::unlit`.
+    pub unlit: bool,
+    /// `StandardMaterial::cull_mode`.
+    pub cull_mode: Option<Face>,
 }
 
 impl GradMeshMaterialKey {
-    /// Create a key from a `GradMeshUniformBuffer`.
+    /// Create a key from a `GradMeshUniformBuffer` using default PBR base fields.
     pub fn from_uniforms(uniforms: &GradMeshUniformBuffer) -> Self {
         Self {
             color: uniforms.color,
@@ -69,12 +84,30 @@ impl GradMeshMaterialKey {
             rim: uniforms.rim,
             bands: uniforms.bands,
             band_heights: uniforms.band_heights,
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         }
     }
 
-    /// Create a key from a `GradMeshMaterial`.
+    /// Create a key from a `GradMeshMaterial`, capturing both uniform and `StandardMaterial` base fields.
     pub fn from_material(material: &GradMeshMaterial) -> Self {
-        Self::from_uniforms(&material.extension.uniforms)
+        let mut key = Self::from_uniforms(&material.extension.uniforms);
+        key.perceptual_roughness = material.base.perceptual_roughness;
+        key.metallic = material.base.metallic;
+        key.emissive = Vec4::new(
+            material.base.emissive.red,
+            material.base.emissive.green,
+            material.base.emissive.blue,
+            material.base.emissive.alpha,
+        );
+        key.alpha_mode = material.base.alpha_mode;
+        key.unlit = material.base.unlit;
+        key.cull_mode = material.base.cull_mode;
+        key
     }
 
     /// Build a `GradMeshMaterial` from this key.
@@ -95,8 +128,17 @@ impl GradMeshMaterialKey {
         GradMeshMaterial {
             base: bevy::pbr::StandardMaterial {
                 base_color: bevy::color::Color::srgb(1.0, 1.0, 1.0).into(),
-                perceptual_roughness: 0.7,
-                cull_mode: None,
+                perceptual_roughness: self.perceptual_roughness,
+                metallic: self.metallic,
+                emissive: LinearRgba::new(
+                    self.emissive.x,
+                    self.emissive.y,
+                    self.emissive.z,
+                    self.emissive.w,
+                ),
+                alpha_mode: self.alpha_mode,
+                unlit: self.unlit,
+                cull_mode: self.cull_mode,
                 ..bevy::pbr::StandardMaterial::default()
             },
             extension: GradMeshExtension { uniforms },
@@ -147,6 +189,12 @@ impl PartialEq for GradMeshMaterialKey {
                 .zip(&other.bands)
                 .all(|(a, b)| Self::approx_eq(a, b))
             && Self::approx_eq(&self.band_heights, &other.band_heights)
+            && (self.perceptual_roughness - other.perceptual_roughness).abs() < 1e-4
+            && (self.metallic - other.metallic).abs() < 1e-4
+            && Self::approx_eq(&self.emissive, &other.emissive)
+            && Self::alpha_mode_eq(self.alpha_mode, other.alpha_mode)
+            && self.unlit == other.unlit
+            && self.cull_mode == other.cull_mode
     }
 }
 
@@ -175,16 +223,30 @@ impl Hash for GradMeshMaterialKey {
         self.dash.y.to_bits().hash(state);
         self.dash.z.to_bits().hash(state);
         self.dash.w.to_bits().hash(state);
-        for v in [&self.noise, &self.stripes, &self.stripes_amount, &self.rim]
-            .into_iter()
-            .chain(self.bands.iter())
-            .chain(std::iter::once(&self.band_heights))
+        for v in [
+            &self.noise,
+            &self.stripes,
+            &self.stripes_amount,
+            &self.rim,
+            &self.emissive,
+        ]
+        .into_iter()
+        .chain(self.bands.iter())
+        .chain(std::iter::once(&self.band_heights))
         {
             v.x.to_bits().hash(state);
             v.y.to_bits().hash(state);
             v.z.to_bits().hash(state);
             v.w.to_bits().hash(state);
         }
+        self.perceptual_roughness.to_bits().hash(state);
+        self.metallic.to_bits().hash(state);
+        std::mem::discriminant(&self.alpha_mode).hash(state);
+        if let AlphaMode::Mask(cutoff) = self.alpha_mode {
+            cutoff.to_bits().hash(state);
+        }
+        self.unlit.hash(state);
+        self.cull_mode.hash(state);
     }
 }
 
@@ -196,6 +258,13 @@ impl GradMeshMaterialKey {
             && (a.y - b.y).abs() < EPSILON
             && (a.z - b.z).abs() < EPSILON
             && (a.w - b.w).abs() < EPSILON
+    }
+
+    fn alpha_mode_eq(a: AlphaMode, b: AlphaMode) -> bool {
+        match (a, b) {
+            (AlphaMode::Mask(ca), AlphaMode::Mask(cb)) => (ca - cb).abs() < 1e-4,
+            _ => a == b,
+        }
     }
 }
 
@@ -449,6 +518,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         let key2 = GradMeshMaterialKey {
             color: Vec4::new(1.0, 0.0, 0.0, 1.0),
@@ -462,6 +537,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         assert_eq!(key1, key2);
     }
@@ -480,6 +561,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         let key2 = GradMeshMaterialKey {
             color: Vec4::new(0.0, 0.0, 1.0, 1.0),
@@ -493,6 +580,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         assert_ne!(key1, key2);
     }
@@ -511,6 +604,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         let key2 = GradMeshMaterialKey {
             color: Vec4::new(1.0 + 1e-5, 0.0 + 1e-5, 0.0 + 1e-5, 1.0),
@@ -524,6 +623,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         // Small floating-point differences should still be equal
         assert_eq!(key1, key2);
@@ -546,6 +651,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
 
         let handle1 = pool.get_or_insert(&key, &mut assets);
@@ -574,6 +685,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
         let key2 = GradMeshMaterialKey {
             color: Vec4::new(0.0, 0.0, 1.0, 1.0),
@@ -587,6 +704,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
 
         let handle1 = pool.get_or_insert(&key1, &mut assets);
@@ -613,6 +736,12 @@ mod tests {
             rim: Vec4::default(),
             bands: [Vec4::default(); 4],
             band_heights: Vec4::default(),
+            perceptual_roughness: 0.7,
+            metallic: 0.0,
+            emissive: Vec4::default(),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: false,
+            cull_mode: None,
         };
 
         assert_eq!(pool.hit_rate(), 0.0);
@@ -759,6 +888,65 @@ mod tests {
         #[test]
         fn the_warning_threshold_is_configurable() {
             assert_eq!(MaterialWarning::default().threshold, MATERIAL_WARNING_THRESHOLD);
+        }
+
+        #[test]
+        fn key_distinguishes_and_roundtrips_standard_material_pbr_fields() {
+            use bevy::color::{Color, LinearRgba};
+            use bevy::render::render_resource::Face;
+            use bevy_material::AlphaMode;
+
+            let base_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6)).build();
+            let base_key = GradMeshMaterialKey::from_material(&base_mat);
+
+            let rough_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6))
+                .with_perceptual_roughness(0.15)
+                .build();
+            let metal_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6))
+                .with_metallic(0.9)
+                .build();
+            let emissive_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6))
+                .with_emissive(LinearRgba::rgb(2.0, 0.5, 0.1))
+                .build();
+            let unlit_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6))
+                .with_unlit(true)
+                .build();
+            let cull_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6))
+                .with_cull_mode(Some(Face::Back))
+                .build();
+            let mut masked_mat = Style::opaque(Color::srgb(0.4, 0.5, 0.6)).build();
+            masked_mat.base.alpha_mode = AlphaMode::Mask(0.5);
+
+            for (label, mat) in [
+                ("roughness", &rough_mat),
+                ("metallic", &metal_mat),
+                ("emissive", &emissive_mat),
+                ("unlit", &unlit_mat),
+                ("cull_mode", &cull_mat),
+                ("alpha_mode", &masked_mat),
+            ] {
+                let key = GradMeshMaterialKey::from_material(mat);
+                assert_ne!(base_key, key, "{label} should produce a distinct key");
+                let rebuilt = key.build();
+                let rebuilt_key = GradMeshMaterialKey::from_material(&rebuilt);
+                assert_eq!(key, rebuilt_key, "{label} should round-trip through build()");
+            }
+        }
+
+        #[test]
+        fn pool_distinguishes_lit_and_unlit_styles() {
+            let mut app = app();
+            let mut pool = GradMeshMaterialPool::default();
+            let lit = Style::opaque(Color::WHITE);
+            let unlit = Style::opaque(Color::WHITE).with_unlit(true);
+            let (h_lit, h_unlit) = {
+                let mut assets = app.world_mut().resource_mut::<Assets<GradMeshMaterial>>();
+                (pool.get_or_add(&lit, &mut assets), pool.get_or_add(&unlit, &mut assets))
+            };
+            assert_ne!(h_lit, h_unlit);
+            let assets = app.world().resource::<Assets<GradMeshMaterial>>();
+            assert!(!assets.get(&h_lit).unwrap().base.unlit);
+            assert!(assets.get(&h_unlit).unwrap().base.unlit);
         }
     }
 }

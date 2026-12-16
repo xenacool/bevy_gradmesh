@@ -76,6 +76,8 @@ fn chunk_with_hole() -> Shape {
 }
 ```
 
+You can also attach continuous per-vertex (`size.x * size.y`) or per-cell (`(size.x - 1) * (size.y - 1)`) colors via `HeightfieldOptions::with_colors(colors)` so an entire multi-color terrain or scalar heatmap renders with a single pooled `GradMeshMaterial` (including alpha propagation on both 2D and 3D shaders).
+
 A hole cell has no triangles and no skirt below it (a skirt hides seams between
 chunks, and a hole is meant to be see-through); vertices that only holes touch
 are left out of the mesh and the bounds. The border is the ring of neighbour

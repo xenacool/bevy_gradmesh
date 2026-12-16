@@ -197,6 +197,52 @@ pub(crate) fn heightfield_bounds(
 /// With a `border`, the normals of the edge vertices use the neighbour heights
 /// beyond the edge instead of one-sided differences. Invalid input returns an
 /// empty mesh and logs a warning.
+/// Resolves optional per-vertex (`sx * sy`) or per-cell (`(sx - 1) * (sy - 1)`)
+/// linear RGBA colors to one color per grid vertex, returning `None` if no colors
+/// were provided or if the length does not match either layout.
+fn resolve_heightfield_vertex_colors(
+    sx: usize,
+    sy: usize,
+    colors: Option<&[[f32; 4]]>,
+) -> Option<Vec<[f32; 4]>> {
+    let cols = colors?;
+    let vertex_count = sx * sy;
+    let cw = sx - 1;
+    let ch = sy - 1;
+    let cell_count = cw * ch;
+    if cols.len() == vertex_count {
+        Some(cols.to_vec())
+    } else if cols.len() == cell_count {
+        let mut out = Vec::with_capacity(vertex_count);
+        for y in 0..sy {
+            for x in 0..sx {
+                let mut sum = [0.0_f32; 4];
+                let mut count = 0.0_f32;
+                for cy in y.saturating_sub(1)..=y.min(ch - 1) {
+                    for cx in x.saturating_sub(1)..=x.min(cw - 1) {
+                        let c = cols[cx + cy * cw];
+                        for k in 0..4 {
+                            sum[k] += c[k];
+                        }
+                        count += 1.0;
+                    }
+                }
+                let inv = if count > 0.0 { 1.0 / count } else { 1.0 };
+                out.push([sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv]);
+            }
+        }
+        Some(out)
+    } else {
+        bevy::log::warn!(
+            "heightfield colors: expected {} (per-vertex) or {} (per-cell), got {}; ignoring colors",
+            vertex_count,
+            cell_count,
+            cols.len()
+        );
+        None
+    }
+}
+
 pub(crate) fn heightfield_mesh(
     size: bevy::math::UVec2,
     extent: Vec2,
@@ -204,17 +250,29 @@ pub(crate) fn heightfield_mesh(
     holes: Option<&[bool]>,
     hole_edge: crate::shape::HoleEdge,
     border: Option<&crate::shape::HeightfieldBorder>,
+    colors: Option<&[[f32; 4]]>,
 ) -> Mesh {
     if let Err(why) = heightfield_check(size, heights.len(), holes, border) {
         bevy::log::warn!("heightfield: {why}; building an empty mesh");
         return MeshData::default().into_mesh(false);
     }
+    let (sx, sy) = (size.x as usize, size.y as usize);
+    let vertex_colors = resolve_heightfield_vertex_colors(sx, sy, colors);
+    let with_colors = vertex_colors.is_some();
     if let Some(holes) = holes
         && hole_edge != crate::shape::HoleEdge::Cells
     {
-        return heightfield_mesh_cut(size, extent, heights, holes, hole_edge, border);
+        return heightfield_mesh_cut(
+            size,
+            extent,
+            heights,
+            holes,
+            hole_edge,
+            border,
+            vertex_colors.as_deref(),
+            colors,
+        );
     }
-    let (sx, sy) = (size.x as usize, size.y as usize);
     let hx = extent.x / (sx - 1) as f32;
     let hz = extent.y / (sy - 1) as f32;
     let at = |x: usize, y: usize| heights[x + y * sx];
@@ -246,7 +304,10 @@ pub(crate) fn heightfield_mesh(
                 (y as f32 / (sy - 1) as f32 - 0.5) * extent.y,
             );
             let uv = Vec2::new(x as f32 / (sx - 1) as f32, y as f32 / (sy - 1) as f32);
-            id[x + y * sx] = Some(data.push(pos, normal, uv, WHITE));
+            let col = vertex_colors
+                .as_ref()
+                .map_or(WHITE, |vc| vc[x + y * sx]);
+            id[x + y * sx] = Some(data.push(pos, normal, uv, col));
         }
     }
     let v = |x: usize, y: usize| id[x + y * sx].expect("a vertex of a solid cell is used");
@@ -275,12 +336,13 @@ pub(crate) fn heightfield_mesh(
                 let (x, y) = verts[i + k];
                 let e = v(x, y);
                 let s = *skirt_id[x + y * sx].get_or_insert_with(|| {
-                    let (p, n, uv) = (
+                    let (p, n, uv, col) = (
                         data.positions[e as usize],
                         data.normals[e as usize],
                         data.uvs[e as usize],
+                        data.colors[e as usize],
                     );
-                    data.push(p - Vec3::Y * skirt, n, uv, WHITE)
+                    data.push(p - Vec3::Y * skirt, n, uv, col)
                 });
                 ends[k] = e;
                 drops[k] = s;
@@ -289,7 +351,7 @@ pub(crate) fn heightfield_mesh(
             data.tri(ends[1], drops[1], drops[0]);
         }
     }
-    data.into_mesh(false)
+    data.into_mesh(with_colors)
 }
 
 // --- Heightfield hole outlines ---
@@ -316,6 +378,7 @@ struct CutGrid {
     pos: Vec<Vec3>,
     nrm: Vec<Vec3>,
     uv: Vec<Vec2>,
+    col: Vec<[f32; 4]>,
     cover: Vec<f32>,
 }
 
@@ -339,16 +402,30 @@ impl CutGrid {
         }
     }
 
-    fn vertex(&self, p: CutPoint) -> (Vec3, Vec3, Vec2) {
+    fn vertex(&self, p: CutPoint) -> (Vec3, Vec3, Vec2, [f32; 4]) {
         match p {
-            CutPoint::Source(k) => (self.pos[k as usize], self.nrm[k as usize], self.uv[k as usize]),
+            CutPoint::Source(k) => (
+                self.pos[k as usize],
+                self.nrm[k as usize],
+                self.uv[k as usize],
+                self.col[k as usize],
+            ),
             CutPoint::Cut(lo, hi) => {
                 let (lo, hi) = (lo as usize, hi as usize);
                 let t = self.cut_t(lo as u32, hi as u32);
+                let ca = self.col[lo];
+                let cb = self.col[hi];
+                let col = [
+                    ca[0] + (cb[0] - ca[0]) * t,
+                    ca[1] + (cb[1] - ca[1]) * t,
+                    ca[2] + (cb[2] - ca[2]) * t,
+                    ca[3] + (cb[3] - ca[3]) * t,
+                ];
                 (
                     self.pos[lo].lerp(self.pos[hi], t),
                     self.nrm[lo].lerp(self.nrm[hi], t).normalize_or(Vec3::Y),
                     self.uv[lo].lerp(self.uv[hi], t),
+                    col,
                 )
             }
         }
@@ -368,8 +445,8 @@ impl CutMesh {
         if let Some(&i) = self.ids.get(&p) {
             return i;
         }
-        let (pos, nrm, uv) = grid.vertex(p);
-        let i = self.data.push(pos, nrm, uv, WHITE);
+        let (pos, nrm, uv, col) = grid.vertex(p);
+        let i = self.data.push(pos, nrm, uv, col);
         self.ids.insert(p, i);
         i
     }
@@ -389,7 +466,7 @@ impl CutMesh {
                 mesh.data.positions[top as usize] - Vec3::Y * mesh.skirt,
                 mesh.data.normals[top as usize],
                 mesh.data.uvs[top as usize],
-                WHITE,
+                mesh.data.colors[top as usize],
             );
             mesh.skirt_ids.insert(point, i);
             i
@@ -449,6 +526,8 @@ fn heightfield_mesh_cut(
     holes: &[bool],
     edge: crate::shape::HoleEdge,
     border: Option<&crate::shape::HeightfieldBorder>,
+    vertex_colors: Option<&[[f32; 4]]>,
+    raw_colors: Option<&[[f32; 4]]>,
 ) -> Mesh {
     let (sx, sy) = (size.x as usize, size.y as usize);
     let (cw, ch) = (sx - 1, sy - 1);
@@ -457,11 +536,13 @@ fn heightfield_mesh_cut(
     let at = |x: usize, y: usize| heights[x + y * sx];
     let used = heightfield_used(sx, sy, Some(holes));
     let cell_cover = heightfield_cell_cover(sx, sy, holes, edge);
+    let with_colors = vertex_colors.is_some();
 
     let mut grid = CutGrid {
         pos: Vec::with_capacity(sx * sy + cw * ch),
         nrm: Vec::with_capacity(sx * sy + cw * ch),
         uv: Vec::with_capacity(sx * sy + cw * ch),
+        col: Vec::with_capacity(sx * sy + cw * ch),
         cover: Vec::with_capacity(sx * sy + cw * ch),
     };
     for y in 0..sy {
@@ -484,6 +565,7 @@ fn heightfield_mesh_cut(
                 (y as f32 / ch as f32 - 0.5) * extent.y,
             ));
             grid.uv.push(Vec2::new(x as f32 / cw as f32, y as f32 / ch as f32));
+            grid.col.push(vertex_colors.map_or(WHITE, |vc| vc[x + y * sx]));
             // Coverage of a grid vertex: the mean over the cells around it.
             let (mut sum, mut count) = (0.0, 0.0);
             for cy in y.saturating_sub(1)..=y.min(ch - 1) {
@@ -508,6 +590,19 @@ fn heightfield_mesh_cut(
             grid.nrm.push(mean(&|k| grid.nrm[k as usize]).normalize_or(Vec3::Y));
             let uv = corners.iter().map(|&k| grid.uv[k as usize]).sum::<Vec2>() / 4.0;
             grid.uv.push(uv);
+            let center_col = if let Some(raw) = raw_colors.filter(|r| r.len() == cw * ch) {
+                raw[cx + cy * cw]
+            } else {
+                let mut sum = [0.0_f32; 4];
+                for &k in &corners {
+                    let c = grid.col[k as usize];
+                    for ch_i in 0..4 {
+                        sum[ch_i] += c[ch_i];
+                    }
+                }
+                [sum[0] * 0.25, sum[1] * 0.25, sum[2] * 0.25, sum[3] * 0.25]
+            };
+            grid.col.push(center_col);
             grid.cover.push(cell_cover[cx + cy * cw]);
         }
     }
@@ -579,7 +674,7 @@ fn heightfield_mesh_cut(
             }
         }
     }
-    mesh.data.into_mesh(false)
+    mesh.data.into_mesh(with_colors)
 }
 
 // --- Sweep ---

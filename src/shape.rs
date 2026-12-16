@@ -284,6 +284,29 @@ pub struct HeightfieldOptions {
     /// that share an edge also share its normals exactly. See
     /// [`HeightfieldBorder`].
     pub border: Option<HeightfieldBorder>,
+    /// Optional per-vertex (`size.x * size.y`) or per-cell (`(size.x - 1) * (size.y - 1)`)
+    /// vertex colors populated into `Mesh::ATTRIBUTE_COLOR`.
+    pub colors: Option<Vec<Color>>,
+}
+
+impl std::hash::Hash for HeightfieldOptions {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.holes.hash(state);
+        self.hole_edge.hash(state);
+        self.border
+            .as_ref()
+            .map(HeightfieldBorder::identity_bits)
+            .hash(state);
+        self.colors.as_ref().map(|cols| cols.len()).hash(state);
+        if let Some(cols) = &self.colors {
+            for c in cols {
+                let lin = c.to_linear();
+                for v in [lin.red, lin.green, lin.blue, lin.alpha] {
+                    v.to_bits().hash(state);
+                }
+            }
+        }
+    }
 }
 
 impl HeightfieldOptions {
@@ -305,6 +328,14 @@ impl HeightfieldOptions {
     #[must_use]
     pub fn with_border(mut self, border: HeightfieldBorder) -> Self {
         self.border = Some(border);
+        self
+    }
+
+    /// Sets [`HeightfieldOptions::colors`] (either `size.x * size.y` per-vertex
+    /// colors or `(size.x - 1) * (size.y - 1)` per-cell colors).
+    #[must_use]
+    pub fn with_colors(mut self, colors: Vec<Color>) -> Self {
+        self.colors = Some(colors);
         self
     }
 }
@@ -700,6 +731,10 @@ enum ShapeKind {
         size: Vec3,
         roundness: f32,
     },
+    BoxFrame {
+        size: Vec3,
+        thickness: f32,
+    },
     Cylinder {
         radius: f32,
         height: f32,
@@ -861,7 +896,8 @@ enum ShapeKind {
         holes: Option<Arc<[bool]>>,
         hole_edge: HoleEdge,
         border: Option<Arc<HeightfieldBorder>>,
-        /// Hash of `heights`, `holes`, `hole_edge` and `border`, computed once so that
+        colors: Option<Arc<[[f32; 4]]>>,
+        /// Hash of `heights`, `holes`, `hole_edge`, `border` and `colors`, computed once so that
         /// hashing the shape does not walk them again.
         fingerprint: u64,
         /// Bounds of the surface and bounds with skirts.
@@ -1126,6 +1162,21 @@ impl PartialEq for ShapeKind {
                     && s1.y.to_bits() == s2.y.to_bits()
                     && s1.z.to_bits() == s2.z.to_bits()
                     && r1.to_bits() == r2.to_bits()
+            }
+            (
+                Self::BoxFrame {
+                    size: s1,
+                    thickness: t1,
+                },
+                Self::BoxFrame {
+                    size: s2,
+                    thickness: t2,
+                },
+            ) => {
+                s1.x.to_bits() == s2.x.to_bits()
+                    && s1.y.to_bits() == s2.y.to_bits()
+                    && s1.z.to_bits() == s2.z.to_bits()
+                    && t1.to_bits() == t2.to_bits()
             }
             (
                 Self::Cylinder {
@@ -1560,6 +1611,7 @@ impl PartialEq for ShapeKind {
                     holes: h1,
                     hole_edge: he1,
                     border: b1,
+                    colors: c1,
                     heights: g1,
                     fingerprint: f1,
                     ..
@@ -1570,6 +1622,7 @@ impl PartialEq for ShapeKind {
                     holes: h2,
                     hole_edge: he2,
                     border: b2,
+                    colors: c2,
                     heights: g2,
                     fingerprint: f2,
                     ..
@@ -1586,6 +1639,19 @@ impl PartialEq for ShapeKind {
                     && he1 == he2
                     && b1.as_deref().map(HeightfieldBorder::identity_bits)
                         == b2.as_deref().map(HeightfieldBorder::identity_bits)
+                    && match (c1, c2) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => {
+                            Arc::ptr_eq(a, b)
+                                || (a.len() == b.len()
+                                    && a.iter().zip(b.iter()).all(|(ca, cb)| {
+                                        ca.iter()
+                                            .zip(cb.iter())
+                                            .all(|(x, y)| x.to_bits() == y.to_bits())
+                                    }))
+                        }
+                        _ => false,
+                    }
             }
             _ => false,
         }
@@ -1603,6 +1669,10 @@ impl std::hash::Hash for ShapeKind {
             Self::Cuboid { size, roundness } => {
                 hash_vec3(size, state);
                 roundness.to_bits().hash(state);
+            }
+            Self::BoxFrame { size, thickness } => {
+                hash_vec3(size, state);
+                thickness.to_bits().hash(state);
             }
             Self::Cylinder {
                 radius,
@@ -1894,6 +1964,27 @@ impl Shape {
         Self {
             kind: ShapeKind::Cuboid { size, roundness },
             detail,
+        }
+    }
+
+    /// Creates a cuboid whose edges and corners are rounded with a uniform
+    /// physical fillet `radius` across all axes (clamped to `0.25 * size.abs().min_element()`).
+    pub fn chamfered_cuboid(size: Vec3, radius: f32, detail: ShapeDetail) -> Self {
+        let min_dim = size.abs().min_element();
+        let roundness = if min_dim > 1e-6 && radius > 0.0 && radius.is_finite() {
+            (2.0 * radius / min_dim).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Self::cuboid(size, roundness, detail)
+    }
+
+    /// Creates a watertight 3D 12-edge wireframe box (edge-cage) of outer dimensions `size`
+    /// with rectangular bars of physical cross-section `thickness`.
+    pub fn box_frame(size: Vec3, thickness: f32) -> Self {
+        Self {
+            kind: ShapeKind::BoxFrame { size, thickness },
+            detail: ShapeDetail::default(),
         }
     }
 
@@ -2568,6 +2659,15 @@ impl Shape {
         let holes: Option<Arc<[bool]>> = options.holes.map(Arc::from);
         let hole_edge = options.hole_edge;
         let border = options.border.map(Arc::new);
+        let colors: Option<Arc<[[f32; 4]]>> = options.colors.map(|cols| {
+            cols.into_iter()
+                .map(|c| {
+                    let lin = c.to_linear();
+                    [lin.red, lin.green, lin.blue, lin.alpha]
+                })
+                .collect::<Vec<_>>()
+                .into()
+        });
         let fingerprint = {
             use std::hash::Hasher;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2578,6 +2678,14 @@ impl Shape {
             holes.hash(&mut hasher);
             hole_edge.hash(&mut hasher);
             border.as_deref().map(HeightfieldBorder::identity_bits).hash(&mut hasher);
+            colors.as_deref().map(<[_]>::len).hash(&mut hasher);
+            if let Some(cols) = &colors {
+                for c in cols.iter() {
+                    for v in c {
+                        v.to_bits().hash(&mut hasher);
+                    }
+                }
+            }
             hasher.finish()
         };
         let valid =
@@ -2595,6 +2703,7 @@ impl Shape {
                 holes,
                 hole_edge,
                 border,
+                colors,
                 fingerprint,
                 bounds,
             },
@@ -2735,6 +2844,7 @@ impl Shape {
             ShapeKind::Sphere { radius } => build_sphere(*radius, self.detail),
             ShapeKind::Ellipsoid { size } => build_ellipsoid(*size, self.detail),
             ShapeKind::Cuboid { size, roundness } => build_cuboid(*size, *roundness, self.detail),
+            ShapeKind::BoxFrame { size, thickness } => build_box_frame(*size, *thickness),
             ShapeKind::Cylinder {
                 radius,
                 height,
@@ -2891,6 +3001,7 @@ impl Shape {
                 holes,
                 hole_edge,
                 border,
+                colors,
                 ..
             } => geometry::heightfield_mesh(
                 *size,
@@ -2899,6 +3010,7 @@ impl Shape {
                 holes.as_deref(),
                 *hole_edge,
                 border.as_deref(),
+                colors.as_deref(),
             ),
         }
     }
@@ -3007,12 +3119,17 @@ fn build_ellipsoid(size: Vec3, detail: ShapeDetail) -> Mesh {
 fn build_cuboid(size: Vec3, roundness: f32, detail: ShapeDetail) -> Mesh {
     // For simplicity, use Bevy's rounded box approach: generate a box with chamfered edges
     // when roundness > 0. For roundness = 0, generate a simple box.
-    if roundness <= 0.0 {
+    let r = if roundness.is_finite() {
+        roundness.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if r <= 0.0 {
         build_simple_box(size)
     } else {
-        // Rounded cuboid: subdivide each face based on detail and displace vertices
-        let segments = (detail.segments() * roundness as u32).max(2) as usize;
-        build_rounded_box(size, roundness, segments)
+        // Rounded cuboid: subdivide each face based on detail and roundness in f32
+        let segments = ((detail.segments() as f32) * r).round().max(2.0) as usize;
+        build_rounded_box(size, r, segments)
     }
 }
 
@@ -3069,12 +3186,11 @@ fn build_simple_box(size: Vec3) -> Mesh {
         }
     }
 
-    let uvs: [Vec2; 24] = std::array::from_fn(|i| {
-        let corner = i % 4;
-        Vec2::new(
-            if corner & 1 != 0 { 1.0 } else { 0.0 },
-            if corner & 2 != 0 { 1.0 } else { 0.0 },
-        )
+    let uvs: [Vec2; 24] = std::array::from_fn(|i| match i % 4 {
+        0 => Vec2::new(0.0, 0.0),
+        1 => Vec2::new(1.0, 0.0),
+        2 => Vec2::new(1.0, 1.0),
+        _ => Vec2::new(0.0, 1.0),
     });
 
     // All triangles use CCW winding when viewed from outside the box.
@@ -3094,6 +3210,137 @@ fn build_simple_box(size: Vec3) -> Mesh {
         uvs.to_vec(),
         indices.to_vec(),
     )
+}
+
+fn push_oriented_quad(
+    vertices: &mut Vec<Vec3>,
+    normals: &mut Vec<Vec3>,
+    uvs: &mut Vec<Vec2>,
+    indices: &mut Vec<u32>,
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    normal: Vec3,
+) {
+    let base = vertices.len() as u32;
+    vertices.extend_from_slice(&[p0, p1, p2, p3]);
+    normals.extend_from_slice(&[normal; 4]);
+    uvs.extend_from_slice(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(1.0, 1.0),
+        Vec2::new(0.0, 1.0),
+    ]);
+    if (p1 - p0).cross(p2 - p0).dot(normal) >= 0.0 {
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    } else {
+        indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+    }
+}
+
+fn build_box_frame(size: Vec3, thickness: f32) -> Mesh {
+    let abs_size = size.abs();
+    let min_dim = abs_size.min_element();
+    if min_dim <= 1e-6 || !thickness.is_finite() || thickness <= 0.0 {
+        return build_simple_box(abs_size.max(Vec3::splat(1e-6)));
+    }
+    let t = thickness.min(min_dim * 0.5);
+    if t >= min_dim * 0.5 - 1e-6 {
+        return build_simple_box(abs_size);
+    }
+
+    let (hx, hy, hz) = (abs_size.x * 0.5, abs_size.y * 0.5, abs_size.z * 0.5);
+    let (ix, iy, iz) = (hx - t, hy - t, hz - t);
+
+    // 72 quads = 288 vertices, 432 indices (genus-5 watertight manifold, zero T-junctions).
+    let mut vertices = Vec::with_capacity(288);
+    let mut normals = Vec::with_capacity(288);
+    let mut uvs = Vec::with_capacity(288);
+    let mut indices = Vec::with_capacity(432);
+
+    // Each outer face: (normal, u_axis, v_axis, h_n, i_n, h_u, i_u, h_v, i_v)
+    let faces = [
+        (Vec3::Z, Vec3::X, Vec3::Y, hz, iz, hx, ix, hy, iy),
+        (-Vec3::Z, -Vec3::X, Vec3::Y, hz, iz, hx, ix, hy, iy),
+        (Vec3::X, -Vec3::Z, Vec3::Y, hx, ix, hz, iz, hy, iy),
+        (-Vec3::X, Vec3::Z, Vec3::Y, hx, ix, hz, iz, hy, iy),
+        (Vec3::Y, Vec3::X, -Vec3::Z, hy, iy, hx, ix, hz, iz),
+        (-Vec3::Y, Vec3::X, Vec3::Z, hy, iy, hx, ix, hz, iz),
+    ];
+
+    for (n, u_ax, v_ax, h_n, i_n, h_u, i_u, h_v, i_v) in faces {
+        let us = [-h_u, -i_u, i_u, h_u];
+        let vs = [-h_v, -i_v, i_v, h_v];
+        let plane = n * h_n;
+
+        // 8 outer quads around the center opening (omitting the center cell ru==1 && rv==1).
+        for rv in 0..3 {
+            for ru in 0..3 {
+                if ru == 1 && rv == 1 {
+                    continue;
+                }
+                let p0 = plane + u_ax * us[ru] + v_ax * vs[rv];
+                let p1 = plane + u_ax * us[ru + 1] + v_ax * vs[rv];
+                let p2 = plane + u_ax * us[ru + 1] + v_ax * vs[rv + 1];
+                let p3 = plane + u_ax * us[ru] + v_ax * vs[rv + 1];
+                push_oriented_quad(&mut vertices, &mut normals, &mut uvs, &mut indices, p0, p1, p2, p3, n);
+            }
+        }
+
+        // 4 inner tunnel walls around the opening, extending inward from h_n to i_n.
+        let inner = n * i_n;
+        // +u inner wall (outward normal points toward -u_ax, into the opening)
+        push_oriented_quad(
+            &mut vertices,
+            &mut normals,
+            &mut uvs,
+            &mut indices,
+            plane + u_ax * i_u + v_ax * (-i_v),
+            inner + u_ax * i_u + v_ax * (-i_v),
+            inner + u_ax * i_u + v_ax * i_v,
+            plane + u_ax * i_u + v_ax * i_v,
+            -u_ax,
+        );
+        // -u inner wall (outward normal points toward +u_ax)
+        push_oriented_quad(
+            &mut vertices,
+            &mut normals,
+            &mut uvs,
+            &mut indices,
+            inner + u_ax * (-i_u) + v_ax * (-i_v),
+            plane + u_ax * (-i_u) + v_ax * (-i_v),
+            plane + u_ax * (-i_u) + v_ax * i_v,
+            inner + u_ax * (-i_u) + v_ax * i_v,
+            u_ax,
+        );
+        // +v inner wall (outward normal points toward -v_ax)
+        push_oriented_quad(
+            &mut vertices,
+            &mut normals,
+            &mut uvs,
+            &mut indices,
+            plane + u_ax * (-i_u) + v_ax * i_v,
+            plane + u_ax * i_u + v_ax * i_v,
+            inner + u_ax * i_u + v_ax * i_v,
+            inner + u_ax * (-i_u) + v_ax * i_v,
+            -v_ax,
+        );
+        // -v inner wall (outward normal points toward +v_ax)
+        push_oriented_quad(
+            &mut vertices,
+            &mut normals,
+            &mut uvs,
+            &mut indices,
+            inner + u_ax * (-i_u) + v_ax * (-i_v),
+            inner + u_ax * i_u + v_ax * (-i_v),
+            plane + u_ax * i_u + v_ax * (-i_v),
+            plane + u_ax * (-i_u) + v_ax * (-i_v),
+            v_ax,
+        );
+    }
+
+    build_mesh(vertices, normals, uvs, indices)
 }
 
 fn build_rounded_box(size: Vec3, roundness: f32, segments: usize) -> Mesh {
@@ -3121,9 +3368,18 @@ fn build_rounded_box(size: Vec3, roundness: f32, segments: usize) -> Mesh {
     const MAXIMUM_NORMALIZED_FILLET_RADIUS: f32 = 0.25;
     let r = roundness.clamp(0.0, 1.0);
 
-    // Per-axis radii in unit-box space (box spans [-0.5, 0.5] on each axis).
-    // At r=0.0, radii=0 -> sharp box. At r=1.0, radii=0.25 -> maximum fillet.
-    let radii = Vec3::splat((r * 0.5).min(MAXIMUM_NORMALIZED_FILLET_RADIUS));
+    // Compute a uniform physical fillet radius capped at 0.25 of the shortest axis,
+    // then convert to per-axis normalized radii in unit-box space ([-0.5, 0.5]^3)
+    // so non-cubic cuboids keep isotropic physical bevels on every edge.
+    let safe_size = size.abs().max(Vec3::splat(1e-6));
+    let min_dim = safe_size.min_element();
+    let max_dim = safe_size.max_element();
+    let physical_radius = (r * 0.5).min(MAXIMUM_NORMALIZED_FILLET_RADIUS) * min_dim;
+    if physical_radius <= 1e-6 * max_dim {
+        return build_simple_box(size);
+    }
+    let radii = (Vec3::splat(physical_radius) / safe_size)
+        .min(Vec3::splat(MAXIMUM_NORMALIZED_FILLET_RADIUS));
 
     // Divisions per fillet edge (how many subdivisions in each rounded corner region).
     // Derived from the segment count.
@@ -4796,6 +5052,7 @@ fn closed_form_bounds(kind: &ShapeKind) -> Option<ShapeBounds> {
         ShapeKind::Sphere { radius } => centered(Vec3::splat(*radius)),
         ShapeKind::Ellipsoid { size } => centered(*size / 2.0),
         ShapeKind::Cuboid { size, .. } => centered(*size / 2.0),
+        ShapeKind::BoxFrame { size, .. } => centered(size.abs() / 2.0),
         // Rounding blunts the apex and rim of a cone and the rim of a cylinder,
         // so only the sharp versions have this box.
         ShapeKind::Cylinder {
@@ -5045,6 +5302,19 @@ impl ShapeKind {
             ) => K::Cuboid {
                 size: lerp_vec3(*s1, *s2, t),
                 roundness: l(r1, r2),
+            },
+            (
+                K::BoxFrame {
+                    size: s1,
+                    thickness: t1,
+                },
+                K::BoxFrame {
+                    size: s2,
+                    thickness: t2,
+                },
+            ) => K::BoxFrame {
+                size: lerp_vec3(*s1, *s2, t),
+                thickness: l(t1, t2),
             },
             (
                 K::Cylinder {
@@ -9298,5 +9568,191 @@ mod closed_3d_winding_tests {
             let torus = Shape::torus(major, minor, 0.0, TAU, detail);
             assert_closed_outward(&torus, "proptest_torus");
         }
+    }
+
+    #[test]
+    fn cuboid_sharp_uvs_are_non_inverted_and_monotonic() {
+        let mesh = Shape::cuboid(Vec3::new(2.0, 1.0, 0.5), 0.0, ShapeDetail::Minimal).build();
+        let VertexAttributeValues::Float32x2(uvs) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+        else {
+            panic!("expected UVs");
+        };
+        assert_eq!(uvs.len(), 24);
+        for face in 0..6 {
+            let base = face * 4;
+            assert_eq!(uvs[base], [0.0, 0.0], "face {face} BL");
+            assert_eq!(uvs[base + 1], [1.0, 0.0], "face {face} BR");
+            assert_eq!(uvs[base + 2], [1.0, 1.0], "face {face} TR");
+            assert_eq!(uvs[base + 3], [0.0, 1.0], "face {face} TL");
+        }
+    }
+
+    #[test]
+    fn cuboid_roundness_detail_increases_subdivisions() {
+        let minimal = Shape::cuboid(Vec3::ONE, 0.5, ShapeDetail::Minimal).build();
+        let high = Shape::cuboid(Vec3::ONE, 0.5, ShapeDetail::High).build();
+        assert!(
+            high.count_vertices() > minimal.count_vertices(),
+            "High ({}) should have more vertices than Minimal ({})",
+            high.count_vertices(),
+            minimal.count_vertices()
+        );
+    }
+
+    #[test]
+    fn chamfered_cuboid_has_uniform_physical_bevel_on_non_cubic_sizes() {
+        let size = Vec3::new(2.0, 0.8, 0.2);
+        let radius = 0.04;
+        let shape = Shape::chamfered_cuboid(size, radius, ShapeDetail::High);
+        assert_closed_outward(&shape, "chamfered_cuboid_non_cubic");
+        let mesh = shape.build();
+        let VertexAttributeValues::Float32x3(positions) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("expected positions");
+        };
+        // On the +Z face (z == 0.1), the flat interior region spans
+        // [-hx + radius, hx - radius] x [-hy + radius, hy - radius] = [-0.96, 0.96] x [-0.36, 0.36].
+        let mut max_flat_x = 0.0_f32;
+        let mut max_flat_y = 0.0_f32;
+        for p in positions {
+            if (p[2] - size.z * 0.5).abs() < 1e-4 {
+                max_flat_x = max_flat_x.max(p[0].abs());
+                max_flat_y = max_flat_y.max(p[1].abs());
+            }
+        }
+        let bevel_x = size.x * 0.5 - max_flat_x;
+        let bevel_y = size.y * 0.5 - max_flat_y;
+        assert!(
+            (bevel_x - radius).abs() < 2e-3,
+            "expected X bevel ~{radius}, got {bevel_x}"
+        );
+        assert!(
+            (bevel_y - radius).abs() < 2e-3,
+            "expected Y bevel ~{radius}, got {bevel_y}"
+        );
+    }
+
+    #[test]
+    fn box_frame_is_watertight_outward_wound_and_bounded() {
+        use std::collections::{HashMap, HashSet};
+        use std::hash::{Hash, Hasher};
+
+        let size = Vec3::new(2.4, 1.2, 0.8);
+        let thickness = 0.1;
+        let shape = Shape::box_frame(size, thickness);
+        assert_closed_outward(&shape, "box_frame");
+
+        // Bounds match size / 2.
+        let b = shape.bounds();
+        assert!((b.min + size * 0.5).length() < 1e-5);
+        assert!((b.max - size * 0.5).length() < 1e-5);
+
+        // Eq + Hash consistency.
+        let same = Shape::box_frame(size, thickness);
+        let diff = Shape::box_frame(size, thickness * 1.5);
+        assert_eq!(shape, same);
+        assert_ne!(shape, diff);
+        let hash_of = |s: &Shape| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash_of(&shape), hash_of(&same));
+
+        // Watertight manifold check: every directed edge (by quantized 3D position) has an exact opposite twin.
+        let mesh = shape.build();
+        let VertexAttributeValues::Float32x3(positions) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("expected positions");
+        };
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            panic!("expected u32 indices");
+        };
+        let quant = |p: [f32; 3]| (
+            (p[0] * 10000.0).round() as i64,
+            (p[1] * 10000.0).round() as i64,
+            (p[2] * 10000.0).round() as i64,
+        );
+        let mut directed_edges: HashMap<((i64, i64, i64), (i64, i64, i64)), usize> = HashMap::new();
+        for tri in indices.chunks_exact(3) {
+            let q = [
+                quant(positions[tri[0] as usize]),
+                quant(positions[tri[1] as usize]),
+                quant(positions[tri[2] as usize]),
+            ];
+            for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
+                *directed_edges.entry(e).or_insert(0) += 1;
+            }
+        }
+        let mut seen = HashSet::new();
+        for (&(a, b), &count) in &directed_edges {
+            assert_eq!(count, 1, "edge ({a:?} -> {b:?}) appeared {count} times");
+            assert_eq!(
+                directed_edges.get(&(b, a)),
+                Some(&1),
+                "edge ({a:?} -> {b:?}) is missing opposite twin"
+            );
+            seen.insert((a.min(b), a.max(b)));
+        }
+        assert!(!seen.is_empty());
+    }
+
+    #[test]
+    fn heightfield_with_colors_populates_vertex_colors_with_and_without_holes() {
+        use std::hash::{Hash, Hasher};
+
+        let size = UVec2::new(3, 3);
+        let heights: Arc<[f32]> = vec![0.0, 0.2, 0.4, 0.1, 0.5, 0.3, 0.0, 0.1, 0.2].into();
+        let per_vertex: Vec<Color> = (0..9)
+            .map(|i| Color::srgba(i as f32 / 8.0, 0.5, 1.0 - i as f32 / 8.0, 0.8))
+            .collect();
+        let opts = HeightfieldOptions::default().with_colors(per_vertex.clone());
+
+        // Clone + PartialEq + Hash on HeightfieldOptions
+        let opts_clone = opts.clone();
+        assert_eq!(opts, opts_clone);
+        let hash_opts = |o: &HeightfieldOptions| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            o.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash_opts(&opts), hash_opts(&opts_clone));
+
+        let mesh = Shape::heightfield_with_options(heights.clone(), size, Vec2::new(4.0, 4.0), opts)
+            .build();
+        let Some(VertexAttributeValues::Float32x4(cols)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("expected ATTRIBUTE_COLOR on colored heightfield");
+        };
+        assert_eq!(cols.len(), mesh.count_vertices());
+
+        // Per-cell colors + rounded holes
+        let per_cell = vec![
+            Color::srgb(1.0, 0.0, 0.0),
+            Color::srgb(0.0, 1.0, 0.0),
+            Color::srgb(0.0, 0.0, 1.0),
+            Color::srgb(1.0, 1.0, 0.0),
+        ];
+        let cut_opts = HeightfieldOptions::default()
+            .with_holes(vec![true, false, false, false])
+            .with_hole_edge(HoleEdge::Rounded)
+            .with_colors(per_cell);
+        let cut_mesh =
+            Shape::heightfield_with_options(heights.clone(), size, Vec2::new(4.0, 4.0), cut_opts)
+                .build();
+        let Some(VertexAttributeValues::Float32x4(cut_cols)) =
+            cut_mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("expected ATTRIBUTE_COLOR on cut heightfield");
+        };
+        assert_eq!(cut_cols.len(), cut_mesh.count_vertices());
+
+        // Mismatched length does not panic and omits ATTRIBUTE_COLOR.
+        let bad_opts = HeightfieldOptions::default().with_colors(vec![Color::WHITE; 2]);
+        let bad_mesh =
+            Shape::heightfield_with_options(heights, size, Vec2::new(4.0, 4.0), bad_opts).build();
+        assert!(bad_mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
     }
 }
