@@ -206,7 +206,7 @@ fn setup(
         &disc,
         Style::dual_radial(Color::srgb(0.45, 0.3, 0.75), Color::srgb(1.0, 0.8, 0.9)),
         Vec3::new(r1_xs[4], origin_y, z0),
-        "Dual Radial (OKLAB)",
+        "Radial (OKLAB)",
     );
 
     // Dual Radial OKLCH
@@ -217,7 +217,7 @@ fn setup(
         Style::dual_radial(Color::srgb(0.45, 0.3, 0.75), Color::srgb(1.0, 0.8, 0.9))
             .with_mix_space(MixSpace::Oklch),
         Vec3::new(r1_xs[5], origin_y, z0),
-        "Dual Radial (OKLCH)",
+        "Radial (OKLCH)",
     );
 
     // --- Row 2: Blend Modes ---
