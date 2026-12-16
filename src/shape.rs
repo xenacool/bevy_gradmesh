@@ -115,8 +115,46 @@ impl ShapeBounds {
     }
 }
 
+/// Local origin alignment applied to a [`ShapePart`] before its [`Transform`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Anchor {
+    /// Keep the shape's native local origin (the default).
+    #[default]
+    Original,
+    /// Shift local geometry so its bounding-box center sits at `(0, 0, 0)`.
+    Center,
+    /// Shift local geometry so its horizontal center sits at `(0, *, 0)` and `min.y == 0.0`.
+    Base,
+}
+
+/// An opening cut through a [`Shape::wall_with_openings`] wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WallOpening {
+    /// Rectangular opening centered at `center` (in wall XY coordinates) with `size`.
+    Rect { center: Vec2, size: Vec2 },
+    /// Arched opening centered at `center` (in wall XY coordinates) with total `width`,
+    /// `height`, and arch curve `segments`.
+    Arch {
+        center: Vec2,
+        width: f32,
+        height: f32,
+        segments: u32,
+    },
+}
+
+/// Vertex/index slice and transformed bounds of one part inside a merged compound mesh.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartSpan {
+    /// Range of vertices belonging to this part in the merged `Mesh`.
+    pub vertices: std::ops::Range<usize>,
+    /// Range of triangle indices belonging to this part in the merged `Mesh`.
+    pub indices: std::ops::Range<usize>,
+    /// Axis-aligned bounds of this part after anchoring and transform.
+    pub bounds: ShapeBounds,
+}
+
 /// One piece of a [`Shape::compound`]: a shape placed by a transform, with an
-/// optional vertex tint.
+/// optional vertex tint and local [`Anchor`].
 ///
 /// The tint multiplies the part's gradient colour (via vertex colours), so every
 /// part keeps its own gradient while the compound stays a single mesh.
@@ -125,6 +163,7 @@ pub struct ShapePart {
     pub shape: Shape,
     pub transform: Transform,
     pub tint: Option<Color>,
+    pub anchor: Anchor,
 }
 
 impl ShapePart {
@@ -134,6 +173,7 @@ impl ShapePart {
             shape,
             transform: Transform::IDENTITY,
             tint: None,
+            anchor: Anchor::Original,
         }
     }
 
@@ -149,6 +189,30 @@ impl ShapePart {
     pub fn with_tint(mut self, tint: Color) -> Self {
         self.tint = Some(tint);
         self
+    }
+
+    /// Aligns the part's local origin before applying [`Self::transform`].
+    #[must_use]
+    pub fn with_anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
+    pub(crate) fn effective_transform(&self) -> Transform {
+        let shift = match self.anchor {
+            Anchor::Original => Vec3::ZERO,
+            Anchor::Center => -self.shape.bounds().center(),
+            Anchor::Base => {
+                let b = self.shape.bounds();
+                let c = b.center();
+                Vec3::new(-c.x, -b.min.y, -c.z)
+            }
+        };
+        if shift == Vec3::ZERO {
+            self.transform
+        } else {
+            self.transform * Transform::from_translation(shift)
+        }
     }
 
     fn tint_bits(&self) -> Option<[u32; 4]> {
@@ -178,6 +242,7 @@ impl PartialEq for ShapePart {
         self.shape == other.shape
             && self.transform_bits() == other.transform_bits()
             && self.tint_bits() == other.tint_bits()
+            && self.anchor == other.anchor
     }
 }
 
@@ -188,6 +253,7 @@ impl std::hash::Hash for ShapePart {
         self.shape.hash(state);
         self.transform_bits().hash(state);
         self.tint_bits().hash(state);
+        self.anchor.hash(state);
     }
 }
 
@@ -868,6 +934,13 @@ enum ShapeKind {
         closed: bool,
         segments: u32,
     },
+    /// Flat variable-width tapered ribbon in the XY plane.
+    Ribbon2D {
+        points: Vec<Vec2>,
+        widths: Vec<f32>,
+        closed: bool,
+        miter_limit: f32,
+    },
     /// Flat thick Bézier curve in the XY plane.
     Bezier2D {
         control_points: Vec<Vec2>,
@@ -922,6 +995,7 @@ impl ShapeKind {
             | Self::Wedge { .. }
             | Self::ExtrudedPolygon { .. }
             | Self::Polyline2D { .. }
+            | Self::Ribbon2D { .. }
             | Self::Bezier2D { .. } => true,
             Self::Compound { parts } => parts.iter().all(|p| p.shape.kind.is_flat()),
             _ => false,
@@ -1568,6 +1642,26 @@ impl PartialEq for ShapeKind {
                 },
             ) => eq_vec2s(p1, p2) && t1.to_bits() == t2.to_bits() && c1 == c2 && s1 == s2,
             (
+                Self::Ribbon2D {
+                    points: p1,
+                    widths: w1,
+                    closed: c1,
+                    miter_limit: m1,
+                },
+                Self::Ribbon2D {
+                    points: p2,
+                    widths: w2,
+                    closed: c2,
+                    miter_limit: m2,
+                },
+            ) => {
+                eq_vec2s(p1, p2)
+                    && w1.len() == w2.len()
+                    && w1.iter().zip(w2.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+                    && c1 == c2
+                    && m1.to_bits() == m2.to_bits()
+            }
+            (
                 Self::Bezier2D {
                     control_points: p1,
                     thickness: t1,
@@ -1904,6 +1998,20 @@ impl std::hash::Hash for ShapeKind {
                 closed.hash(state);
                 segments.hash(state);
             }
+            Self::Ribbon2D {
+                points,
+                widths,
+                closed,
+                miter_limit,
+            } => {
+                hash_vec2s(points, state);
+                widths.len().hash(state);
+                for w in widths {
+                    w.to_bits().hash(state);
+                }
+                closed.hash(state);
+                miter_limit.to_bits().hash(state);
+            }
             Self::Bezier2D {
                 control_points,
                 thickness,
@@ -1986,6 +2094,123 @@ impl Shape {
             kind: ShapeKind::BoxFrame { size, thickness },
             detail: ShapeDetail::default(),
         }
+    }
+
+    /// Creates a solid stepped staircase spanning `width` (X), `height` (Y), and `depth` (Z)
+    /// with `steps` equal risers/treads, rising along `+Y` towards `-Z`.
+    pub fn staircase(width: f32, height: f32, depth: f32, steps: u32) -> Self {
+        let w = width.abs().max(1e-4);
+        let h = height.abs().max(1e-4);
+        let d = depth.abs().max(1e-4);
+        let n = steps.max(1);
+        let (hd, hh) = (d * 0.5, h * 0.5);
+        let step_d = d / n as f32;
+        let step_h = h / n as f32;
+
+        // 2D side profile in XY: bottom-left -> bottom-right -> top-right -> stepped descent.
+        let mut profile = Vec::with_capacity(2 * n as usize + 2);
+        profile.push(Vec2::new(-hd, -hh));
+        profile.push(Vec2::new(hd, -hh));
+        profile.push(Vec2::new(hd, hh));
+        for i in (0..n).rev() {
+            let x_front = -hd + i as f32 * step_d;
+            let y_top = -hh + (i + 1) as f32 * step_h;
+            profile.push(Vec2::new(x_front, y_top));
+            if i > 0 {
+                let y_next = -hh + i as f32 * step_h;
+                profile.push(Vec2::new(x_front, y_next));
+            }
+        }
+        let extruded = Self::extruded_polygon(profile, w, 0.0, ShapeDetail::Medium);
+        Self::compound(vec![ShapePart::new(extruded).with_transform(
+            Transform::from_rotation(bevy::math::Quat::from_rotation_y(
+                std::f32::consts::FRAC_PI_2,
+            )),
+        )])
+    }
+
+    /// Creates a beveled 3D ramp spanning `width` (X), `height` (Y), and `depth` (Z)
+    /// with optional edge `bevel` radius.
+    pub fn beveled_ramp(width: f32, height: f32, depth: f32, bevel: f32) -> Self {
+        let w = width.abs().max(1e-4);
+        let h = height.abs().max(1e-4);
+        let d = depth.abs().max(1e-4);
+        let (hd, hh) = (d * 0.5, h * 0.5);
+        let profile = vec![
+            Vec2::new(-hd, -hh),
+            Vec2::new(hd, -hh),
+            Vec2::new(hd, hh),
+        ];
+        let b = if bevel.is_finite() {
+            bevel.clamp(0.0, w.min(h).min(d) * 0.2)
+        } else {
+            0.0
+        };
+        let extruded = Self::extruded_polygon(profile, w, b, ShapeDetail::Medium);
+        Self::compound(vec![ShapePart::new(extruded).with_transform(
+            Transform::from_rotation(bevy::math::Quat::from_rotation_y(
+                std::f32::consts::FRAC_PI_2,
+            )),
+        )])
+    }
+
+    /// Creates a 3D wall of dimensions `width` (X), `height` (Y), and `thickness` (Z)
+    /// pierced by rectangular or arched [`WallOpening`]s.
+    pub fn wall_with_openings(
+        width: f32,
+        height: f32,
+        thickness: f32,
+        openings: &[WallOpening],
+    ) -> Self {
+        let w = width.abs().max(1e-4);
+        let h = height.abs().max(1e-4);
+        let t = thickness.abs().max(1e-4);
+        let (hw, hh) = (w * 0.5, h * 0.5);
+        let outer = vec![
+            Vec2::new(-hw, -hh),
+            Vec2::new(hw, -hh),
+            Vec2::new(hw, hh),
+            Vec2::new(-hw, hh),
+        ];
+        let mut holes = Vec::with_capacity(openings.len());
+        for &opening in openings {
+            match opening {
+                WallOpening::Rect { center, size } => {
+                    let hs = size.abs() * 0.5;
+                    if hs.x > 1e-5 && hs.y > 1e-5 {
+                        holes.push(vec![
+                            center + Vec2::new(-hs.x, -hs.y),
+                            center + Vec2::new(hs.x, -hs.y),
+                            center + Vec2::new(hs.x, hs.y),
+                            center + Vec2::new(-hs.x, hs.y),
+                        ]);
+                    }
+                }
+                WallOpening::Arch {
+                    center,
+                    width: ow,
+                    height: oh,
+                    segments,
+                } => {
+                    let pts: Vec<Vec2> = crate::outline::arch(ow.abs(), oh.abs(), segments.max(4))
+                        .into_iter()
+                        .map(|p| p + center)
+                        .collect();
+                    if pts.len() >= 3 {
+                        holes.push(pts);
+                    }
+                }
+            }
+        }
+        Self::extruded_polygon_with_holes(outer, holes, t, 0.0, ShapeDetail::Medium)
+    }
+
+    /// Builds this shape and subdivides triangles whose longest edge exceeds `max_edge_len`
+    /// (up to `max_triangles`), useful for pairing flat 3D primitives with vertex deformation.
+    pub fn build_subdivided(&self, max_edge_len: f32, max_triangles: usize) -> Mesh {
+        let mut mesh = self.build();
+        crate::mesh_utils::subdivide_mesh(&mut mesh, max_edge_len, max_triangles);
+        mesh
     }
 
     /// Creates a cylinder with the given radius and height.
@@ -2464,6 +2689,30 @@ impl Shape {
         }
     }
 
+    /// Creates a flat 2D variable-width tapered ribbon with miter-clamped corners
+    /// (`miter_limit = 2.5`) and `(u = across, v = arc-length)` UVs.
+    pub fn ribbon_2d(points: Vec<Vec2>, widths: Vec<f32>, closed: bool) -> Self {
+        Self::ribbon_2d_with_miter(points, widths, closed, 2.5)
+    }
+
+    /// Creates a flat 2D variable-width tapered ribbon with an explicit `miter_limit`.
+    pub fn ribbon_2d_with_miter(
+        points: Vec<Vec2>,
+        widths: Vec<f32>,
+        closed: bool,
+        miter_limit: f32,
+    ) -> Self {
+        Self {
+            kind: ShapeKind::Ribbon2D {
+                points,
+                widths,
+                closed,
+                miter_limit,
+            },
+            detail: ShapeDetail::default(),
+        }
+    }
+
     /// Creates a flat Bézier curve `thickness` wide through any number of control
     /// points (degree = points - 1) in the XY plane. `segments` sets how finely the
     /// curve is sampled (at least 4). The flat counterpart of the 3D Bézier curve.
@@ -2711,6 +2960,22 @@ impl Shape {
         }
     }
 
+    /// Builds a compound mesh from `parts` and returns `(Mesh, Vec<PartSpan>)`
+    /// with per-part vertex/index ranges and transformed bounds.
+    ///
+    /// Pass `coplanar_epsilon = Some(1e-4)` to nudge flush overlapping faces across
+    /// distinct parts along their outward normal to prevent depth-buffer z-fighting.
+    pub fn build_compound_with_parts(
+        parts: &[ShapePart],
+        coplanar_epsilon: Option<f32>,
+    ) -> (Mesh, Vec<PartSpan>) {
+        let built: Vec<_> = parts
+            .iter()
+            .map(|p| (p.shape.build(), p.effective_transform(), p.tint))
+            .collect();
+        geometry::merge_meshes_with_spans(&built, coplanar_epsilon)
+    }
+
     /// Outline helper: see [`outline::arch`](crate::outline::arch).
     pub fn arch(width: f32, height: f32, segments: u32) -> Vec<Vec2> {
         crate::outline::arch(width, height, segments)
@@ -2830,7 +3095,7 @@ impl Shape {
             ShapeKind::Compound { parts } => {
                 let built: Vec<_> = parts
                     .iter()
-                    .map(|p| (p.shape.build_2d(), p.transform, p.tint))
+                    .map(|p| (p.shape.build_2d(), p.effective_transform(), p.tint))
                     .collect();
                 geometry::merge_meshes(&built)
             }
@@ -2960,7 +3225,7 @@ impl Shape {
             ShapeKind::Compound { parts } => {
                 let built: Vec<_> = parts
                     .iter()
-                    .map(|p| (p.shape.build(), p.transform, p.tint))
+                    .map(|p| (p.shape.build(), p.effective_transform(), p.tint))
                     .collect();
                 geometry::merge_meshes(&built)
             }
@@ -2978,6 +3243,12 @@ impl Shape {
                 closed,
                 segments: _,
             } => geometry::polyline_2d_mesh(points, *thickness, *closed),
+            ShapeKind::Ribbon2D {
+                points,
+                widths,
+                closed,
+                miter_limit,
+            } => geometry::ribbon_2d_mesh(points, widths, *closed, *miter_limit),
             ShapeKind::Bezier2D {
                 control_points,
                 thickness,
@@ -4682,6 +4953,7 @@ fn build_polyline3d(points: Vec<Vec3>, thickness: f32, closed: bool, segments: u
     let config = PolylineConfig {
         points,
         thickness,
+        radii: None,
         closed,
         segments,
     };
@@ -9754,5 +10026,91 @@ mod closed_3d_winding_tests {
         let bad_mesh =
             Shape::heightfield_with_options(heights, size, Vec2::new(4.0, 4.0), bad_opts).build();
         assert!(bad_mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+    }
+
+    #[test]
+    fn ribbon_2d_clamps_acute_miters_and_has_monotonic_arc_length_uvs() {
+        let pts = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(2.0, 0.0),
+            Vec2::new(0.1, 0.05), // sharp hairpin turn
+        ];
+        let widths = vec![0.4, 0.2, 0.0];
+        let shape = Shape::ribbon_2d_with_miter(pts, widths, false, 2.0);
+        assert!(shape.as_flat().is_ok());
+        let mesh = shape.build();
+        let VertexAttributeValues::Float32x3(pos) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("expected positions");
+        };
+        let VertexAttributeValues::Float32x2(uvs) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+        else {
+            panic!("expected UVs");
+        };
+        assert_eq!(pos.len(), 6);
+        for p in pos {
+            assert!(p[0].is_finite() && p[1].is_finite() && p[2].is_finite());
+        }
+        // Hairpin corner at (2.0, 0.0) with width 0.2 and miter_limit 2.0 -> max offset <= 0.2.
+        let corner = Vec2::new(2.0, 0.0);
+        for &idx in &[2usize, 3usize] {
+            let dist = Vec2::new(pos[idx][0], pos[idx][1]).distance(corner);
+            assert!(dist <= 0.2 + 1e-4, "miter offset {dist} exceeded limit 0.2");
+        }
+        // Monotonic v along path: 0 -> mid -> 1.
+        assert!((uvs[0][1] - 0.0).abs() < 1e-5);
+        assert!(uvs[2][1] > uvs[0][1] && uvs[4][1] > uvs[2][1]);
+        assert!((uvs[4][1] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn compound_spans_anchors_and_coplanar_separation() {
+        let p0 = ShapePart::new(Shape::cuboid(Vec3::new(1.0, 2.0, 1.0), 0.0, ShapeDetail::Minimal))
+            .with_anchor(Anchor::Base);
+        let p1 = ShapePart::new(Shape::cuboid(Vec3::new(1.0, 2.0, 1.0), 0.0, ShapeDetail::Minimal))
+            .with_anchor(Anchor::Base);
+        let (mesh, spans) = Shape::build_compound_with_parts(&[p0, p1], Some(1e-3));
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].vertices.start, 0);
+        assert_eq!(spans[0].vertices.end, spans[1].vertices.start);
+        assert_eq!(spans[1].vertices.end, mesh.count_vertices());
+        // Anchor::Base places part 0 min.y at 0.0 and max.y at 2.0.
+        assert!(spans[0].bounds.min.y.abs() < 1e-5);
+        assert!((spans[0].bounds.max.y - 2.0).abs() < 1e-5);
+        // Coplanar separation nudges overlapping part 1 faces outward by >= 1e-3.
+        assert!(spans[1].bounds.max.y > spans[0].bounds.max.y + 5e-4);
+    }
+
+    #[test]
+    fn architectural_presets_are_outward_wound_and_bounded() {
+        let stairs = Shape::staircase(2.0, 1.5, 3.0, 5);
+        assert_closed_outward(&stairs, "staircase");
+        let sb = stairs.bounds();
+        assert!((sb.size() - Vec3::new(2.0, 1.5, 3.0)).length() < 1e-4);
+
+        let ramp = Shape::beveled_ramp(2.0, 1.2, 2.5, 0.08);
+        assert_closed_outward(&ramp, "beveled_ramp");
+
+        let wall = Shape::wall_with_openings(
+            4.0,
+            2.5,
+            0.3,
+            &[
+                WallOpening::Rect {
+                    center: Vec2::new(-0.9, 0.1),
+                    size: Vec2::new(0.8, 1.0),
+                },
+                WallOpening::Arch {
+                    center: Vec2::new(0.9, -0.35),
+                    width: 0.9,
+                    height: 1.5,
+                    segments: 12,
+                },
+            ],
+        );
+        assert_closed_outward(&wall, "wall_with_openings");
+        let wb = wall.bounds();
+        assert!((wb.size() - Vec3::new(4.0, 2.5, 0.3)).length() < 1e-4);
     }
 }

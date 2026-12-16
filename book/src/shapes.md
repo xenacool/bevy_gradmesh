@@ -51,6 +51,29 @@ fn box_frame() -> Shape {
 ```
 A watertight, outward-wound 12-edge 3D wireframe cuboid with physical bar `thickness`. Useful for bounding-box cages, selection frames, and architectural outlines.
 
+### Architectural Presets (`staircase`, `beveled_ramp`, `wall_with_openings`)
+```rust
+# use bevy::prelude::*;
+# use bevy_gradmesh::{Shape, WallOpening};
+# fn main() {}
+fn arch_pieces() -> (Shape, Shape, Shape) {
+    let stairs = Shape::staircase(2.0, 1.5, 3.0, 6);
+    let ramp = Shape::beveled_ramp(2.0, 1.2, 2.5, 0.08);
+    let wall = Shape::wall_with_openings(
+        4.0,
+        2.5,
+        0.3,
+        &[WallOpening::Arch {
+            center: Vec2::new(0.0, -0.35),
+            width: 1.0,
+            height: 1.6,
+            segments: 12,
+        }],
+    );
+    (stairs, ramp, wall)
+}
+```
+
 ### Cylinder
 ```rust
 # use bevy_gradmesh::{Shape, ShapeDetail};
@@ -370,6 +393,8 @@ fn textured_slab() -> Mesh {
 }
 ```
 `apply_box_projected_uvs` replaces `ATTRIBUTE_UV_0` with triplanar UVs at uniform physical texel density (`1.0` UV unit per `tile_size`, with optional non-uniform `scale`). `compute_analytic_tangents` populates finite, unit-length orthonormal `ATTRIBUTE_TANGENT` vectors (with smooth fallbacks at spherical poles) without requiring `bevy_mesh/mikktspace`.
+
+Use `subdivide_mesh(&mut mesh, max_edge_len, max_triangles)` (or `Shape::build_subdivided`) to subdivide large flat faces before vertex displacement or deformation. For variable-width 2D strokes with miter clamping and arc-length UVs, use `Shape::ribbon_2d` (and `PolylineConfig::with_radii` for 3D tapered tubes). On `SdfMaterial2d`, use `with_border(width, color)` for single-pass fill + border, `segment` / `quadratic_bezier` for analytic strokes, and `csg` for smooth-boolean compositions.
 
 ## Shape Morphing
 

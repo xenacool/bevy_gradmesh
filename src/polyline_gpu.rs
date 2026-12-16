@@ -26,8 +26,10 @@ use bevy_asset::RenderAssetUsages;
 pub struct PolylineConfig {
     /// Points defining the polyline path.
     pub points: Vec<Vec3>,
-    /// Tube thickness (radius).
+    /// Uniform tube thickness (radius) when [`Self::radii`] is `None` or shorter than `points`.
     pub thickness: f32,
+    /// Optional per-point tube radii for tapered/variable-width 3D polylines.
+    pub radii: Option<Vec<f32>>,
     /// Whether the polyline forms a closed loop.
     pub closed: bool,
     /// Segment detail level (segments around the tube).
@@ -35,6 +37,33 @@ pub struct PolylineConfig {
 }
 
 impl PolylineConfig {
+    /// Creates a polyline configuration with uniform `thickness`.
+    #[must_use]
+    pub fn new(points: Vec<Vec3>, thickness: f32, closed: bool, segments: u32) -> Self {
+        Self {
+            points,
+            thickness,
+            radii: None,
+            closed,
+            segments,
+        }
+    }
+
+    /// Sets per-point radii for variable-width 3D tubes.
+    #[must_use]
+    pub fn with_radii(mut self, radii: Vec<f32>) -> Self {
+        self.radii = Some(radii);
+        self
+    }
+
+    fn radius_at(&self, index: usize) -> f32 {
+        let r = self
+            .radii
+            .as_ref()
+            .and_then(|rs| rs.get(index).copied())
+            .unwrap_or(self.thickness);
+        if r.is_finite() { r.max(0.0) } else { 0.0 }
+    }
     /// Build a GPU-friendly mesh from the polyline configuration.
     ///
     /// Instead of generating full cylinder/sphere geometry on the CPU,
@@ -56,7 +85,7 @@ impl PolylineConfig {
 
         // Single point: just render a sphere at that point
         if self.points.len() == 1 {
-            return build_sphere_mesh(self.points[0], self.thickness, self.segments);
+            return build_sphere_mesh(self.points[0], self.radius_at(0), self.segments);
         }
 
         let seg = self.segments.max(3);
@@ -103,6 +132,8 @@ impl PolylineConfig {
             }
 
             let (start_frame, end_frame) = (&frames[i], &frames[end_idx]);
+            let r_start = self.radius_at(i);
+            let r_end = self.radius_at(end_idx);
             let v0 = cumulative[i] / total_length;
             let v1 = cumulative[i + 1] / total_length;
             let base_idx = positions.len() as u32;
@@ -112,12 +143,12 @@ impl PolylineConfig {
                 let u = j as f32 / seg as f32;
 
                 let (offset_start, radial_start) = ring_offset(start_frame, angle);
-                positions.push(start + offset_start * self.thickness);
+                positions.push(start + offset_start * r_start);
                 normals.push(radial_start);
                 uvs.push(bevy::math::Vec2::new(u, v0));
 
                 let (offset_end, radial_end) = ring_offset(end_frame, angle);
-                positions.push(end + offset_end * self.thickness);
+                positions.push(end + offset_end * r_end);
                 normals.push(radial_end);
                 uvs.push(bevy::math::Vec2::new(u, v1));
             }
@@ -133,37 +164,43 @@ impl PolylineConfig {
             }
         }
 
-        // For open polylines, add hemisphere caps at the endpoints
+        // For open polylines, add hemisphere caps at the endpoints (skip zero-radius tapered tips)
         if !self.closed {
-            let first = &frames[0];
-            add_hemisphere_cap(
-                &mut positions,
-                &mut normals,
-                &mut uvs,
-                &mut indices,
-                points[0],
-                self.thickness,
-                seg,
-                &first.tangent,
-                &first.up,
-                &first.right,
-                false,
-            );
+            let r_first = self.radius_at(0);
+            if r_first > 1e-6 {
+                let first = &frames[0];
+                add_hemisphere_cap(
+                    &mut positions,
+                    &mut normals,
+                    &mut uvs,
+                    &mut indices,
+                    points[0],
+                    r_first,
+                    seg,
+                    &first.tangent,
+                    &first.up,
+                    &first.right,
+                    false,
+                );
+            }
 
-            let last = &frames[n - 1];
-            add_hemisphere_cap(
-                &mut positions,
-                &mut normals,
-                &mut uvs,
-                &mut indices,
-                points[n - 1],
-                self.thickness,
-                seg,
-                &last.tangent,
-                &last.up,
-                &last.right,
-                true,
-            );
+            let r_last = self.radius_at(n - 1);
+            if r_last > 1e-6 {
+                let last = &frames[n - 1];
+                add_hemisphere_cap(
+                    &mut positions,
+                    &mut normals,
+                    &mut uvs,
+                    &mut indices,
+                    points[n - 1],
+                    r_last,
+                    seg,
+                    &last.tangent,
+                    &last.up,
+                    &last.right,
+                    true,
+                );
+            }
         }
 
         let mut mesh = Mesh::new(
@@ -453,6 +490,7 @@ mod tests {
                 Vec3::new(1.0, 0.0, 0.0),
             ],
             thickness: 0.1,
+            radii: None,
             closed: false,
             segments: 8,
         };
@@ -471,6 +509,7 @@ mod tests {
                 Vec3::new(-1.0, 0.0, 1.0),
             ],
             thickness: 0.05,
+            radii: None,
             closed: true,
             segments: 6,
         };
@@ -483,6 +522,7 @@ mod tests {
         let config = PolylineConfig {
             points: vec![Vec3::ZERO],
             thickness: 0.1,
+            radii: None,
             closed: false,
             segments: 8,
         };
@@ -496,6 +536,7 @@ mod tests {
         let config = PolylineConfig {
             points: vec![Vec3::ZERO, Vec3::X],
             thickness: 0.1,
+            radii: None,
             closed: false,
             segments: 8,
         };
@@ -503,5 +544,36 @@ mod tests {
         cache.get_or_build(&config);
         // The cache should have only one entry
         assert_eq!(cache.inner.len(), 1);
+    }
+
+    #[test]
+    fn polyline_per_point_radii_tapers_cleanly() {
+        let config = PolylineConfig::new(
+            vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)],
+            0.1,
+            false,
+            8,
+        )
+        .with_radii(vec![0.4, 0.2, 0.0]);
+        let mesh = config.build_gpu_mesh();
+        assert!(mesh.count_vertices() > 0);
+        let bevy::mesh::VertexAttributeValues::Float32x3(pos) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("expected positions");
+        };
+        // Max radial extent near x=0 should be ~0.4, near x=2 should be ~0.0.
+        let max_r_start = pos
+            .iter()
+            .filter(|p| p[0].abs() < 0.05)
+            .map(|p| (p[1] * p[1] + p[2] * p[2]).sqrt())
+            .fold(0.0_f32, f32::max);
+        let max_r_end = pos
+            .iter()
+            .filter(|p| (p[0] - 2.0).abs() < 0.05)
+            .map(|p| (p[1] * p[1] + p[2] * p[2]).sqrt())
+            .fold(0.0_f32, f32::max);
+        assert!((max_r_start - 0.4).abs() < 0.05, "start radius {max_r_start}");
+        assert!(max_r_end < 0.02, "end radius {max_r_end}");
     }
 }

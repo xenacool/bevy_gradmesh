@@ -91,6 +91,52 @@ fn oklch_mix(c1: vec3<f32>, c2: vec3<f32>, t: f32) -> vec3<f32> {
     return oklab_to_linear(vec3<f32>(lightness, chroma * cos(hue), chroma * sin(hue)));
 }
 
+fn km_r_to_ks(r: f32) -> f32 {
+    let rc = clamp(r, 0.01, 0.999);
+    let d = 1.0 - rc;
+    return (d * d) / (2.0 * rc);
+}
+
+fn km_ks_to_r(ks: f32) -> f32 {
+    return clamp(1.0 + ks - sqrt(ks * ks + 2.0 * ks), 0.0, 1.0);
+}
+
+fn km_lift(c: vec3<f32>) -> array<f32, 6> {
+    let r = clamp(c.x, 0.0, 1.0);
+    let g = clamp(c.y, 0.0, 1.0);
+    let b = clamp(c.z, 0.0, 1.0);
+    return array<f32, 6>(
+        b,
+        0.45 * g + 0.55 * b,
+        0.05 * r + 0.80 * g + 0.15 * b,
+        0.50 * r + 0.50 * g,
+        0.85 * r + 0.15 * g,
+        r,
+    );
+}
+
+fn km_integrate(s: array<f32, 6>) -> vec3<f32> {
+    return vec3<f32>(
+        0.20 * s[3] + 0.35 * s[4] + 0.45 * s[5],
+        0.30 * s[1] + 0.45 * s[2] + 0.25 * s[3],
+        0.65 * s[0] + 0.30 * s[1] + 0.05 * s[2],
+    );
+}
+
+fn kubelka_munk_mix(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
+    let sa = km_lift(a);
+    let sb = km_lift(b);
+    var sm: array<f32, 6>;
+    for (var i = 0; i < 6; i = i + 1) {
+        let ks = mix(km_r_to_ks(sa[i]), km_r_to_ks(sb[i]), t);
+        sm[i] = km_ks_to_r(ks);
+    }
+    let km = km_integrate(sm);
+    let err_a = a - km_integrate(sa);
+    let err_b = b - km_integrate(sb);
+    return clamp(km + mix(err_a, err_b, t), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 /// Mixes two sRGB-encoded colours in `space_code` and returns linear RGB.
 fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> vec3<f32> {
     let space = i32(round(space_code));
@@ -99,6 +145,9 @@ fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> 
     }
     let a = srgb_to_linear(a_srgb);
     let b = srgb_to_linear(b_srgb);
+    if (space == 4) {
+        return kubelka_munk_mix(a, b, t);
+    }
     if (space == 2) {
         return mix(a, b, t);
     }
@@ -249,6 +298,12 @@ struct GradMesh2dUniform {
     flags: vec4<f32>,
     dash: vec4<f32>,
     world_center: vec4<f32>,
+    noise: vec4<f32>,
+    stripes: vec4<f32>,
+    stripes_amount: vec4<f32>,
+    rim: vec4<f32>,
+    bands: array<vec4<f32>, 4>,
+    band_heights: vec4<f32>,
 }
 
 // Material2d bind group is group 2 (view = 0, mesh = 1).
@@ -267,6 +322,30 @@ fn hue_rotate(c: vec3<f32>, angle: f32) -> vec3<f32> {
     return oklab_to_linear(vec3<f32>(lab.x, lab.y * cs - lab.z * sn, lab.y * sn + lab.z * cs));
 }
 
+fn eval_color_ramp_2d(
+    t: f32,
+    stops: array<vec4<f32>, 4>,
+    pos: vec4<f32>,
+    space_code: f32,
+) -> vec4<f32> {
+    if (t <= pos.x) {
+        return vec4<f32>(srgb_to_linear(stops[0].rgb), stops[0].a);
+    }
+    if (t <= pos.y) {
+        let u = clamp((t - pos.x) / max(pos.y - pos.x, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[0].rgb, stops[1].rgb, u, space_code), mix(stops[0].a, stops[1].a, u));
+    }
+    if (t <= pos.z) {
+        let u = clamp((t - pos.y) / max(pos.z - pos.y, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[1].rgb, stops[2].rgb, u, space_code), mix(stops[1].a, stops[2].a, u));
+    }
+    if (t <= pos.w) {
+        let u = clamp((t - pos.z) / max(pos.w - pos.z, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[2].rgb, stops[3].rgb, u, space_code), mix(stops[2].a, stops[3].a, u));
+    }
+    return vec4<f32>(srgb_to_linear(stops[3].rgb), stops[3].a);
+}
+
 /// Gradient progress from the mesh UVs, so it follows `Transform` scale and
 /// rotation automatically.
 fn gradient_progress_2d(uv: vec2<f32>, anim_angle: f32) -> f32 {
@@ -275,7 +354,7 @@ fn gradient_progress_2d(uv: vec2<f32>, anim_angle: f32) -> f32 {
         return 0.0;
     }
     let p = uv * 2.0 - 1.0;
-    if (color_mode == 1) {
+    if (color_mode == 1 || color_mode == 4) {
         var dir = gradmesh.direction.xy;
         if (i32(round(appearance.z)) == 3) {
             let cs = cos(anim_angle);
@@ -302,9 +381,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let progress = gradient_progress_2d(in.uv, select(0.0, anim_angle, animated));
 
+    let color_mode = i32(round(gradmesh.flags.x));
     var rgb = srgb_to_linear(gradmesh.color.rgb);
     var alpha = gradmesh.color.w;
-    if (gradmesh.flags.x > 0.5) {
+    if (color_mode == 4 || color_mode == 5) {
+        let ramp = eval_color_ramp_2d(progress, gradmesh.bands, gradmesh.band_heights, gradmesh.flags.w);
+        rgb = ramp.rgb;
+        alpha = ramp.a;
+    } else if (gradmesh.flags.x > 0.5) {
         rgb = mix_colors(gradmesh.color.rgb, gradmesh.secondary_color.rgb, progress, gradmesh.flags.w);
         alpha = mix(gradmesh.color.w, gradmesh.secondary_color.w, progress);
     }

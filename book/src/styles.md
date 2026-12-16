@@ -32,12 +32,15 @@ fn oklch_material() -> GradMeshMaterial {
 }
 ```
 
-| `MixSpace`  | Behaviour |
-|-------------|-----------|
-| `Oklab`     | Default. Perceptually uniform; steady lightness. |
-| `Oklch`     | Sweeps hue along the shortest arc; stays vivid. |
-| `LinearRgb` | Physically correct light mixing. |
-| `Srgb`      | Mixes the picker values directly; cheapest, greyest midpoints. |
+| `MixSpace`     | Behaviour |
+|----------------|-----------|
+| `Oklab`        | Default. Perceptually uniform; steady lightness. |
+| `Oklch`        | Sweeps hue along the shortest arc; stays vivid. |
+| `LinearRgb`    | Physically correct light mixing. |
+| `Srgb`         | Mixes the picker values directly; cheapest, greyest midpoints. |
+| `KubelkaMunk`  | Subtractive pigment mixing (e.g. yellow + blue produces natural green). |
+
+Multi-stop directional and radial color ramps (up to 4 `(position, Color)` stops) are supported via `Style::directional_ramp`, `Style::radial_ramp`, and `SdfMaterial2d::with_color_ramp`, all evaluated in the active `MixSpace`.
 
 `Style` takes the same setting (`Style::with_mix_space`), and
 `MixSpace::mix` / `Style::lerp` blend on the CPU in the same space, so an
@@ -189,6 +192,9 @@ fn pbr_and_unlit_materials() -> (GradMeshMaterial, GradMeshMaterial) {
     .with_emissive(Color::srgb(1.0, 0.0, 0.0).to_linear())
     .with_cull_mode(Some(Face::Back))
     .build();
+
+    // Procedural micro-relief perturbs PBR normals from active Noise/Stripes without normal maps.
+    let _tactile = lit.clone().with_noise(6.0, 0.2).with_relief_strength(0.6);
 
     // Unlit bypasses PBR lighting while preserving gradients, patterns, dashes, and blend modes.
     let unlit = Style::dual_directional(

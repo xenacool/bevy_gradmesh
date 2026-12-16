@@ -56,6 +56,10 @@ pub enum ColorMode {
     DualRadial,
     /// Colour by the world height of each fragment (see [`Style::with_height_bands`]).
     HeightBands,
+    /// Multi-stop directional color ramp (up to [`MAX_RAMP_STOPS`] stops; see [`Style::directional_ramp`]).
+    DirectionalRamp,
+    /// Multi-stop radial color ramp (up to [`MAX_RAMP_STOPS`] stops; see [`Style::radial_ramp`]).
+    RadialRamp,
 }
 
 /// Dash type for outlined shapes.
@@ -206,6 +210,70 @@ pub struct Rim {
     pub power: f32,
 }
 
+/// Most stops a [`Style::directional_ramp`] or [`Style::radial_ramp`] can hold.
+pub const MAX_RAMP_STOPS: usize = 4;
+
+/// Multi-stop color ramp for directional or radial gradients.
+///
+/// Unused slots repeat the last stop's color and position so shaders evaluate
+/// the ramp with zero extra uniform fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorRamp {
+    /// Stop colors, sorted by ascending position.
+    pub colors: [Color; MAX_RAMP_STOPS],
+    /// Normalized stop positions in `[0.0, 1.0]`, ascending.
+    pub positions: [f32; MAX_RAMP_STOPS],
+    /// Number of real stops (`1..=MAX_RAMP_STOPS`).
+    pub count: usize,
+}
+
+impl ColorRamp {
+    /// Builds a sorted, padded `ColorRamp` from `(position, color)` pairs.
+    #[must_use]
+    pub fn from_stops(stops: &[(f32, Color)]) -> Self {
+        let mut sorted: Vec<(f32, Color)> = stops
+            .iter()
+            .map(|&(p, c)| (if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }, c))
+            .collect();
+        if sorted.is_empty() {
+            sorted.push((0.0, Color::WHITE));
+        }
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sorted.truncate(MAX_RAMP_STOPS);
+        let count = sorted.len();
+        let last = *sorted.last().unwrap();
+        let mut colors = [last.1; MAX_RAMP_STOPS];
+        let mut positions = [last.0; MAX_RAMP_STOPS];
+        for (i, &(p, c)) in sorted.iter().enumerate() {
+            colors[i] = c;
+            positions[i] = p;
+        }
+        Self {
+            colors,
+            positions,
+            count,
+        }
+    }
+
+    /// Evaluates the ramp at `t` in `space`.
+    #[must_use]
+    pub fn sample(&self, t: f32, space: MixSpace) -> Color {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        if t <= self.positions[0] {
+            return self.colors[0];
+        }
+        for i in 0..(MAX_RAMP_STOPS - 1) {
+            let p0 = self.positions[i];
+            let p1 = self.positions[i + 1];
+            if t <= p1 {
+                let u = ((t - p0) / (p1 - p0).max(1e-5)).clamp(0.0, 1.0);
+                return space.mix(self.colors[i], self.colors[i + 1], u);
+            }
+        }
+        self.colors[MAX_RAMP_STOPS - 1]
+    }
+}
+
 /// Most bands a [`Style::with_height_bands`] style can hold.
 pub const MAX_HEIGHT_BANDS: usize = 4;
 
@@ -263,6 +331,10 @@ pub struct Style {
     pub rim: Option<Rim>,
     /// Colours by world height (`GradMeshMaterial` only), see [`Style::with_height_bands`].
     pub height_bands: Option<HeightBands>,
+    /// Multi-stop gradient ramp (`ColorMode::DirectionalRamp` or `ColorMode::RadialRamp`).
+    pub color_ramp: Option<ColorRamp>,
+    /// Procedural micro-relief bump normal strength (`0.0` = disabled, default).
+    pub relief_strength: f32,
     /// Bypass PBR lighting and render exact unshaded colours (`GradMeshMaterial` only).
     pub unlit: bool,
     /// Face culling mode (`None` = double-sided, the default; `GradMeshMaterial` only).
@@ -290,6 +362,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -315,6 +389,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -346,6 +422,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -398,6 +476,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -423,6 +503,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -448,6 +530,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -473,6 +557,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -498,6 +584,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -523,6 +611,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -548,6 +638,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -573,6 +665,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -598,6 +692,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -623,6 +719,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -652,6 +750,8 @@ impl Style {
             pattern_space: DirectionSpace::Local,
             rim: None,
             height_bands: None,
+            color_ramp: None,
+            relief_strength: 0.0,
             unlit: false,
             cull_mode: None,
         }
@@ -936,6 +1036,46 @@ impl Style {
         self
     }
 
+    /// Sets procedural micro-relief normal perturbation strength (`0.0` = disabled).
+    ///
+    /// Uses finite differences of the active [`Noise`]/[`Stripes`] pattern in
+    /// [`Style::pattern_space`] to perturb PBR shading normals without normal-map textures.
+    #[must_use]
+    pub fn with_relief_strength(mut self, strength: f32) -> Self {
+        self.relief_strength = if strength.is_finite() {
+            strength.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Creates a multi-stop directional color ramp (up to [`MAX_RAMP_STOPS`] stops)
+    /// blended in [`Style::space`] along `direction`.
+    #[must_use]
+    pub fn directional_ramp(stops: &[(f32, Color)], direction: Vec3) -> Self {
+        let ramp = ColorRamp::from_stops(stops);
+        let mut s = Self::dual_directional(
+            ramp.colors[0],
+            ramp.colors[MAX_RAMP_STOPS - 1],
+            direction,
+        );
+        s.color_mode = ColorMode::DirectionalRamp;
+        s.color_ramp = Some(ramp);
+        s
+    }
+
+    /// Creates a multi-stop radial color ramp (up to [`MAX_RAMP_STOPS`] stops)
+    /// blended in [`Style::space`] from center (`0.0`) to outer edge (`1.0`).
+    #[must_use]
+    pub fn radial_ramp(stops: &[(f32, Color)]) -> Self {
+        let ramp = ColorRamp::from_stops(stops);
+        let mut s = Self::dual_radial(ramp.colors[0], ramp.colors[MAX_RAMP_STOPS - 1]);
+        s.color_mode = ColorMode::RadialRamp;
+        s.color_ramp = Some(ramp);
+        s
+    }
+
     /// Returns true if the built material blends with what is behind it.
     pub fn is_translucent(&self) -> bool {
         match self.blend_mode {
@@ -943,7 +1083,10 @@ impl Style {
             _ => {
                 self.color_mode != ColorMode::Single
                     && (self.color.alpha() < 1.0
-                        || self.secondary_color.is_some_and(|c| c.alpha() < 1.0))
+                        || self.secondary_color.is_some_and(|c| c.alpha() < 1.0)
+                        || self.color_ramp.is_some_and(|r| {
+                            r.colors[..r.count].iter().any(|c| c.alpha() < 1.0)
+                        }))
             }
         }
     }
@@ -1028,6 +1171,17 @@ impl Style {
         }
         self.unlit.hash(&mut h);
         self.cull_mode.hash(&mut h);
+        self.relief_strength.to_bits().hash(&mut h);
+        if let Some(ramp) = &self.color_ramp {
+            ramp.count.hash(&mut h);
+            for i in 0..MAX_RAMP_STOPS {
+                ramp.positions[i].to_bits().hash(&mut h);
+                let c = ramp.colors[i].to_srgba();
+                for v in [c.red, c.green, c.blue, c.alpha] {
+                    v.to_bits().hash(&mut h);
+                }
+            }
+        }
         self.space.hash(&mut h);
         std::mem::discriminant(&self.shape_type).hash(&mut h);
         if let Some(d) = self.dash {
@@ -1246,6 +1400,23 @@ impl Style {
             pattern_space: near.pattern_space,
             rim,
             height_bands,
+            color_ramp: match (self.color_ramp, other.color_ramp) {
+                (Some(a), Some(b)) => {
+                    let mut colors = [Color::WHITE; MAX_RAMP_STOPS];
+                    let mut positions = [0.0_f32; MAX_RAMP_STOPS];
+                    for i in 0..MAX_RAMP_STOPS {
+                        colors[i] = self.space.mix(a.colors[i], b.colors[i], t);
+                        positions[i] = mix(a.positions[i], b.positions[i]);
+                    }
+                    Some(ColorRamp {
+                        colors,
+                        positions,
+                        count: near.color_ramp.map_or(a.count, |r| r.count),
+                    })
+                }
+                _ => near.color_ramp,
+            },
+            relief_strength: mix(self.relief_strength, other.relief_strength),
             unlit: near.unlit,
             cull_mode: near.cull_mode,
         }
@@ -1284,6 +1455,7 @@ impl Style {
 
         let uniforms = &mut material.extension.uniforms;
         self.apply_height_bands(uniforms);
+        self.apply_color_ramp(uniforms);
         if self.direction_space == DirectionSpace::Local {
             uniforms.direction.w = 1.0;
         }
@@ -1300,7 +1472,10 @@ impl Style {
                 st.direction.z,
                 st.frequency,
             );
-            uniforms.stripes_amount = crate::material::Vec4::new(st.amount, 0.0, 0.0, 0.0);
+            uniforms.stripes_amount =
+                crate::material::Vec4::new(st.amount, self.relief_strength, 0.0, 0.0);
+        } else if self.relief_strength > 0.0 {
+            uniforms.stripes_amount.y = self.relief_strength;
         }
         if let Some(r) = self.rim {
             uniforms.rim =
@@ -1346,6 +1521,25 @@ impl Style {
         uniforms.band_heights = Vec4::from_array(bands.heights);
     }
 
+    /// Writes multi-stop ramp colors (sRGB + alpha) and stop positions into `uniforms`.
+    fn apply_color_ramp(&self, uniforms: &mut crate::material::GradMeshUniformBuffer) {
+        use crate::material::Vec4;
+        let code = match self.color_mode {
+            ColorMode::DirectionalRamp => 4.0,
+            ColorMode::RadialRamp => 5.0,
+            _ => return,
+        };
+        let Some(ramp) = self.color_ramp else {
+            return;
+        };
+        uniforms.flags.x = code;
+        for (slot, c) in uniforms.bands.iter_mut().zip(ramp.colors) {
+            let s = c.to_srgba();
+            *slot = Vec4::new(s.red, s.green, s.blue, s.alpha);
+        }
+        uniforms.band_heights = Vec4::from_array(ramp.positions);
+    }
+
     /// Builds the shader uniforms for this style without any `bevy_pbr` types.
     ///
     /// This is what the 2D materials use; it matches the uniforms that
@@ -1385,12 +1579,12 @@ impl Style {
                 );
             }
             let mut u = match self.color_mode {
-                ColorMode::DualDirectional => presets::dual_directional(
+                ColorMode::DualDirectional | ColorMode::DirectionalRamp => presets::dual_directional(
                     [r, g, b],
                     [sr, sg, sb],
                     [self.direction.x, self.direction.y, self.direction.z],
                 ),
-                ColorMode::DualRadial => {
+                ColorMode::DualRadial | ColorMode::RadialRamp => {
                     if a < 1.0 || sa < 1.0 {
                         presets::dual_radial_alpha([r, g, b, a], [sr, sg, sb, sa])
                     } else {
@@ -1430,7 +1624,9 @@ impl Style {
         if let Some(st) = self.stripes {
             uniforms.stripes =
                 Vec4::new(st.direction.x, st.direction.y, st.direction.z, st.frequency);
-            uniforms.stripes_amount = Vec4::new(st.amount, 0.0, 0.0, 0.0);
+            uniforms.stripes_amount = Vec4::new(st.amount, self.relief_strength, 0.0, 0.0);
+        } else if self.relief_strength > 0.0 {
+            uniforms.stripes_amount.y = self.relief_strength;
         }
         if let Some(r) = self.rim {
             uniforms.rim = Vec4::new(r.color.red, r.color.green, r.color.blue, r.power);
@@ -1445,6 +1641,7 @@ impl Style {
             }
         }
         self.apply_height_bands(&mut uniforms);
+        self.apply_color_ramp(&mut uniforms);
         uniforms
     }
 
@@ -1462,12 +1659,12 @@ impl Style {
 
         // Build uniforms based on color mode and blend mode
         let uniforms = match self.color_mode {
-            ColorMode::DualDirectional => presets::dual_directional(
+            ColorMode::DualDirectional | ColorMode::DirectionalRamp => presets::dual_directional(
                 [r, g, b],
                 [sr, sg, sb],
                 [self.direction.x, self.direction.y, self.direction.z],
             ),
-            ColorMode::DualRadial => {
+            ColorMode::DualRadial | ColorMode::RadialRamp => {
                 if a < 1.0 || sa < 1.0 {
                     presets::dual_radial_alpha([r, g, b, a], [sr, sg, sb, sa])
                 } else {
@@ -2363,5 +2560,43 @@ mod proptest_tests {
         let src = include_str!("shader/gradmesh.wesl");
         assert!(src.contains("STANDARD_MATERIAL_FLAGS_UNLIT_BIT"));
         assert!(src.contains("alpha_w = alpha_w * in.color.a;"));
+    }
+
+    #[test]
+    fn color_ramp_sorts_clamps_packs_and_lerps() {
+        let stops = [
+            (1.0, Color::srgb(1.0, 1.0, 0.0)),
+            (0.0, Color::srgb(0.0, 0.0, 1.0)),
+            (0.5, Color::srgb(0.0, 1.0, 0.5)),
+        ];
+        let s = Style::directional_ramp(&stops, Vec3::X);
+        assert_eq!(s.color_mode, ColorMode::DirectionalRamp);
+        let u = s.build_uniforms();
+        assert_eq!(u.flags.x, 4.0);
+        assert_eq!(u.band_heights.x, 0.0);
+        assert_eq!(u.band_heights.y, 0.5);
+        assert_eq!(u.band_heights.z, 1.0);
+        assert_eq!(u.band_heights.w, 1.0);
+        assert_eq!(std::mem::size_of_val(&u), 240);
+
+        let ramp = s.color_ramp.unwrap();
+        let c0 = ramp.sample(0.0, MixSpace::LinearRgb).to_srgba();
+        let c1 = ramp.sample(1.0, MixSpace::LinearRgb).to_srgba();
+        assert!((c0.blue - 1.0).abs() < 1e-4);
+        assert!((c1.red - 1.0).abs() < 1e-4 && (c1.green - 1.0).abs() < 1e-4);
+
+        let r = Style::radial_ramp(&stops);
+        assert_eq!(r.build_uniforms().flags.x, 5.0);
+        assert_ne!(s.cache_hash(), r.cache_hash());
+    }
+
+    #[test]
+    fn relief_strength_packs_hashes_and_lerps() {
+        let a = Style::opaque(Color::WHITE).with_noise(4.0, 0.2);
+        let b = a.clone().with_relief_strength(0.8);
+        assert_eq!(a.build_uniforms().stripes_amount.y, 0.0);
+        assert!((b.build_uniforms().stripes_amount.y - 0.8).abs() < 1e-6);
+        assert_ne!(a.cache_hash(), b.cache_hash());
+        assert!((a.lerp(&b, 0.5).relief_strength - 0.4).abs() < 1e-6);
     }
 }

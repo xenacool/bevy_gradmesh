@@ -62,9 +62,7 @@ winding is accepted; extrusion is centred on `z = 0`.
 
 ## Compound shapes and lathe
 
-`Shape::compound` merges parts into one mesh (one draw call). Each `ShapePart` has a transform and an
-optional tint that multiplies the gradient through vertex colours, so parts keep their own gradients.
-Compounds are `Hash + Eq` and work with `MeshCache`.
+`Shape::compound` merges parts into one mesh (one draw call). Each `ShapePart` has a transform, an optional tint that multiplies the gradient through vertex colours, and an optional `Anchor` (`Original`, `Center`, or `Base`) applied before the transform. Compounds are `Hash + Eq` and work with `MeshCache`. Use `Shape::build_compound_with_parts(&parts, coplanar_epsilon)` when you also need per-part `PartSpan` vertex/index ranges, transformed bounds, or optional coplanar z-fighting separation.
 
 `Shape::lathe(profile, segments, detail)` revolves `(radius, height)` points around Y. Crisp corners stay
 crisp, gentle ones are smoothed, and open ends away from the axis get caps.

@@ -202,6 +202,136 @@ pub fn compute_analytic_tangents(mesh: &mut Mesh, scale: Vec3) {
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
 }
 
+/// Subdivides triangles whose longest edge exceeds `max_edge_len` by longest-edge
+/// midpoint bisection, interpolating positions, normals, UVs, and vertex colors.
+///
+/// Stops once every edge is `<= max_edge_len` or the triangle count reaches `max_triangles`.
+/// Existing primitive triangulation is unchanged unless callers invoke this helper.
+pub fn subdivide_mesh(mesh: &mut Mesh, max_edge_len: f32, max_triangles: usize) {
+    if !max_edge_len.is_finite() || max_edge_len <= 1e-6 || max_triangles == 0 {
+        return;
+    }
+    let Some(VertexAttributeValues::Float32x3(pos_raw)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return;
+    };
+    let mut positions: Vec<Vec3> = pos_raw.iter().map(|p| Vec3::from_array(*p)).collect();
+    let mut normals: Option<Vec<Vec3>> = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(VertexAttributeValues::Float32x3(v)) if v.len() == positions.len() => {
+            Some(v.iter().map(|n| Vec3::from_array(*n)).collect())
+        }
+        _ => None,
+    };
+    let mut uvs: Option<Vec<Vec2>> = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(VertexAttributeValues::Float32x2(v)) if v.len() == positions.len() => {
+            Some(v.iter().map(|u| Vec2::from_array(*u)).collect())
+        }
+        _ => None,
+    };
+    let mut colors: Option<Vec<[f32; 4]>> = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(v)) if v.len() == positions.len() => Some(v.clone()),
+        _ => None,
+    };
+
+    let mut tris: Vec<[u32; 3]> = match mesh.indices() {
+        Some(Indices::U32(idx)) => idx.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+        Some(Indices::U16(idx)) => idx
+            .chunks_exact(3)
+            .map(|c| [u32::from(c[0]), u32::from(c[1]), u32::from(c[2])])
+            .collect(),
+        None => (0..positions.len() as u32)
+            .collect::<Vec<_>>()
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect(),
+    };
+
+    let max_len_sq = max_edge_len * max_edge_len;
+    let mut work = Vec::with_capacity(tris.len());
+
+    loop {
+        let mut split_any = false;
+        work.clear();
+        let mut budget = max_triangles.saturating_sub(tris.len());
+
+        for &[i0, i1, i2] in &tris {
+            if budget == 0 {
+                work.push([i0, i1, i2]);
+                continue;
+            }
+            let p0 = positions[i0 as usize];
+            let p1 = positions[i1 as usize];
+            let p2 = positions[i2 as usize];
+            let d01 = p0.distance_squared(p1);
+            let d12 = p1.distance_squared(p2);
+            let d20 = p2.distance_squared(p0);
+            let longest = d01.max(d12).max(d20);
+            if longest <= max_len_sq {
+                work.push([i0, i1, i2]);
+                continue;
+            }
+            let (a, b, c) = if d01 >= d12 && d01 >= d20 {
+                (i0, i1, i2)
+            } else if d12 >= d01 && d12 >= d20 {
+                (i1, i2, i0)
+            } else {
+                (i2, i0, i1)
+            };
+            let m = positions.len() as u32;
+            positions.push(positions[a as usize].lerp(positions[b as usize], 0.5));
+            if let Some(ref mut ns) = normals {
+                let n = ns[a as usize].lerp(ns[b as usize], 0.5).normalize_or(ns[a as usize]);
+                ns.push(n);
+            }
+            if let Some(ref mut us) = uvs {
+                us.push(us[a as usize].lerp(us[b as usize], 0.5));
+            }
+            if let Some(ref mut cs) = colors {
+                let ca = cs[a as usize];
+                let cb = cs[b as usize];
+                cs.push([
+                    0.5 * (ca[0] + cb[0]),
+                    0.5 * (ca[1] + cb[1]),
+                    0.5 * (ca[2] + cb[2]),
+                    0.5 * (ca[3] + cb[3]),
+                ]);
+            }
+            work.push([a, m, c]);
+            work.push([m, b, c]);
+            budget -= 1;
+            split_any = true;
+        }
+
+        std::mem::swap(&mut tris, &mut work);
+        if !split_any || tris.len() >= max_triangles {
+            break;
+        }
+    }
+
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        positions.iter().map(Vec3::to_array).collect::<Vec<_>>(),
+    );
+    if let Some(ns) = normals {
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_NORMAL,
+            ns.iter().map(Vec3::to_array).collect::<Vec<_>>(),
+        );
+    }
+    if let Some(us) = uvs {
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            us.iter().map(Vec2::to_array).collect::<Vec<_>>(),
+        );
+    }
+    if let Some(cs) = colors {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cs);
+    }
+    let flat_indices: Vec<u32> = tris.into_iter().flatten().collect();
+    mesh.insert_indices(Indices::U32(flat_indices));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +458,62 @@ mod tests {
                     "vertex {i}: handedness w={w} not in {{-1, +1}}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn subdivide_mesh_respects_max_edge_len_and_conserves_area() {
+        let mut mesh = Shape::cuboid(Vec3::new(2.0, 1.0, 1.0), 0.0, ShapeDetail::Minimal).build();
+        let area_of = |m: &Mesh| -> f32 {
+            let VertexAttributeValues::Float32x3(pos) =
+                m.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+            else {
+                panic!("expected positions");
+            };
+            let Some(Indices::U32(idx)) = m.indices() else {
+                panic!("expected u32 indices");
+            };
+            idx.chunks_exact(3)
+                .map(|t| {
+                    let a = Vec3::from_array(pos[t[0] as usize]);
+                    let b = Vec3::from_array(pos[t[1] as usize]);
+                    let c = Vec3::from_array(pos[t[2] as usize]);
+                    0.5 * (b - a).cross(c - a).length()
+                })
+                .sum()
+        };
+        let before_area = area_of(&mesh);
+        subdivide_mesh(&mut mesh, 0.5, 4096);
+        let after_area = area_of(&mesh);
+        assert!(
+            (before_area - after_area).abs() < 1e-3,
+            "surface area changed: before={before_area}, after={after_area}"
+        );
+
+        let VertexAttributeValues::Float32x3(pos) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("expected positions");
+        };
+        let VertexAttributeValues::Float32x3(nrm) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        else {
+            panic!("expected normals");
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("expected u32 indices");
+        };
+        for tri in idx.chunks_exact(3) {
+            let a = Vec3::from_array(pos[tri[0] as usize]);
+            let b = Vec3::from_array(pos[tri[1] as usize]);
+            let c = Vec3::from_array(pos[tri[2] as usize]);
+            for len in [a.distance(b), b.distance(c), c.distance(a)] {
+                assert!(len <= 0.5 + 1e-4, "edge {len} exceeded max_edge_len 0.5");
+            }
+        }
+        for n in nrm {
+            let len = Vec3::from_array(*n).length();
+            assert!((len - 1.0).abs() < 1e-4, "non-unit normal {len}");
         }
     }
 }

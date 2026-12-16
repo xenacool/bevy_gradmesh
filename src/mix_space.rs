@@ -22,11 +22,20 @@ pub enum MixSpace {
     /// Mixes the gamma-encoded components as picked in a colour picker. Cheap,
     /// but darkens midpoints between saturated colours.
     Srgb,
+    /// Subtractive pigment mixing via 6-band spectral lift and Kubelka-Munk `(K, S)`
+    /// reflectance blending (e.g. yellow + blue produces natural chromatic green).
+    KubelkaMunk,
 }
 
 impl MixSpace {
     /// Every space, in GPU-code order.
-    pub const ALL: [Self; 4] = [Self::Oklab, Self::Oklch, Self::LinearRgb, Self::Srgb];
+    pub const ALL: [Self; 5] = [
+        Self::Oklab,
+        Self::Oklch,
+        Self::LinearRgb,
+        Self::Srgb,
+        Self::KubelkaMunk,
+    ];
 
     /// Code stored in the `w` component of the shader `flags` vector.
     ///
@@ -38,6 +47,7 @@ impl MixSpace {
             Self::Oklch => 1.0,
             Self::LinearRgb => 2.0,
             Self::Srgb => 3.0,
+            Self::KubelkaMunk => 4.0,
         }
     }
 
@@ -49,6 +59,7 @@ impl MixSpace {
             1 => Self::Oklch,
             2 => Self::LinearRgb,
             3 => Self::Srgb,
+            4 => Self::KubelkaMunk,
             _ => Self::Oklab,
         }
     }
@@ -61,8 +72,64 @@ impl MixSpace {
             Self::Oklch => Oklcha::from(a).mix(&Oklcha::from(b), t).into(),
             Self::LinearRgb => LinearRgba::from(a).mix(&LinearRgba::from(b), t).into(),
             Self::Srgb => Srgba::from(a).mix(&Srgba::from(b), t).into(),
+            Self::KubelkaMunk => {
+                let la = LinearRgba::from(a);
+                let lb = LinearRgba::from(b);
+                let t = t.clamp(0.0, 1.0);
+                let rgb = kubelka_munk_mix([la.red, la.green, la.blue], [lb.red, lb.green, lb.blue], t);
+                let alpha = la.alpha + (lb.alpha - la.alpha) * t;
+                LinearRgba::new(rgb[0], rgb[1], rgb[2], alpha).into()
+            }
         }
     }
+}
+
+/// 6-band spectral lift + Kubelka-Munk `(K/S)` pigment mixing in linear RGB.
+/// Kept in exact sync with `kubelka_munk_mix` in `gradmesh.wesl`, `gradmesh2d.wesl`, and `sdf2d.wesl`.
+fn kubelka_munk_mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let lift = |c: [f32; 3]| -> [f32; 6] {
+        let r = c[0].clamp(0.0, 1.0);
+        let g = c[1].clamp(0.0, 1.0);
+        let bl = c[2].clamp(0.0, 1.0);
+        [
+            bl,
+            0.45 * g + 0.55 * bl,
+            0.05 * r + 0.80 * g + 0.15 * bl,
+            0.50 * r + 0.50 * g,
+            0.85 * r + 0.15 * g,
+            r,
+        ]
+    };
+    let integrate = |s: [f32; 6]| -> [f32; 3] {
+        [
+            0.20 * s[3] + 0.35 * s[4] + 0.45 * s[5],
+            0.30 * s[1] + 0.45 * s[2] + 0.25 * s[3],
+            0.65 * s[0] + 0.30 * s[1] + 0.05 * s[2],
+        ]
+    };
+    let r_to_ks = |r: f32| -> f32 {
+        let rc = r.clamp(0.01, 0.999);
+        (1.0 - rc) * (1.0 - rc) / (2.0 * rc)
+    };
+    let ks_to_r = |ks: f32| -> f32 { (1.0 + ks - (ks * ks + 2.0 * ks).sqrt()).clamp(0.0, 1.0) };
+
+    let sa = lift(a);
+    let sb = lift(b);
+    let mut sm = [0.0_f32; 6];
+    for i in 0..6 {
+        let ks = r_to_ks(sa[i]) * (1.0 - t) + r_to_ks(sb[i]) * t;
+        sm[i] = ks_to_r(ks);
+    }
+    let km = integrate(sm);
+    let base_a = integrate(sa);
+    let base_b = integrate(sb);
+    let mut out = [0.0_f32; 3];
+    for i in 0..3 {
+        let err_a = a[i] - base_a[i];
+        let err_b = b[i] - base_b[i];
+        out[i] = (km[i] + err_a * (1.0 - t) + err_b * t).clamp(0.0, 1.0);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -147,5 +214,20 @@ mod tests {
         for space in MixSpace::ALL {
             assert!((space.mix(a, b, 0.5).alpha() - 0.5).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn kubelka_munk_yellow_and_blue_produce_green_in_bounds() {
+        let yellow = Color::srgb(1.0, 1.0, 0.0);
+        let blue = Color::srgb(0.0, 0.0, 1.0);
+        let mid = MixSpace::KubelkaMunk.mix(yellow, blue, 0.5).to_linear();
+        assert!(
+            mid.red >= 0.0 && mid.red <= 1.0 && mid.green >= 0.0 && mid.green <= 1.0 && mid.blue >= 0.0 && mid.blue <= 1.0,
+            "reflectance out of [0, 1]: {mid:?}"
+        );
+        assert!(
+            mid.green > mid.red && mid.green > mid.blue,
+            "expected green dominant (G > R and G > B), got {mid:?}"
+        );
     }
 }

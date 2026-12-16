@@ -22,7 +22,7 @@ use bevy_gradmesh::{
 };
 use common::screenshot::AutoScreenshotPlugin;
 
-const STRIP: Vec2 = Vec2::new(5.0, 1.2);
+const STRIP: Vec2 = Vec2::new(5.0, 1.0);
 const WINDOW_HEIGHT: f32 = 720.0;
 const CAMERA_Z: f32 = 10.5;
 const FOV_Y: f32 = std::f32::consts::FRAC_PI_4;
@@ -30,11 +30,12 @@ const PAIRS: [([f32; 3], [f32; 3]); 2] = [
     ([0.10, 0.25, 0.95], [1.00, 0.88, 0.15]),
     ([1.00, 0.20, 0.35], [0.15, 0.85, 0.65]),
 ];
-const SPACES: [(MixSpace, &str); 4] = [
+const SPACES: [(MixSpace, &str); 5] = [
     (MixSpace::Oklab, "OKLAB (default)"),
     (MixSpace::Oklch, "OKLCH"),
     (MixSpace::LinearRgb, "Linear RGB"),
     (MixSpace::Srgb, "sRGB"),
+    (MixSpace::KubelkaMunk, "Kubelka-Munk"),
 ];
 
 
@@ -60,7 +61,7 @@ pub fn run(app: &mut App) {
         .add_plugins(
             AutoScreenshotPlugin::new("screenshot_mix_spaces.png")
                 .with_title("Mix Spaces")
-                .with_description("One gradient, four colour spaces"),
+                .with_description("One gradient, five colour spaces"),
         )
         .insert_resource(ClearColor(Color::srgb(0.1, 0.1, 0.12)))
         .add_systems(Startup, setup)
@@ -84,7 +85,7 @@ fn setup(
     let unit = WINDOW_HEIGHT * 0.5 / (CAMERA_Z * (FOV_Y * 0.5).tan());
     let strip = meshes.add(Shape::rectangle(Vec2::ONE, ShapeDetail::Low).build_2d());
     for (row, (space, label)) in SPACES.into_iter().enumerate() {
-        let y = 2.4 - row as f32 * 1.6;
+        let y = 2.6 - row as f32 * 1.3;
         for (col, (from, to)) in PAIRS.into_iter().enumerate() {
             let x = if col == 0 { -3.1 } else { 3.1 };
             let style = Style::dual_directional(

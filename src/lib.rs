@@ -102,22 +102,25 @@ pub use material_interning::{
     warn_excessive_materials,
 };
 pub use material2d::{GradMesh2dPlugin, GradMeshMaterial2d};
-pub use mesh_utils::{apply_box_projected_uvs, compute_analytic_tangents};
+pub use mesh_utils::{apply_box_projected_uvs, compute_analytic_tangents, subdivide_mesh};
 pub use mix_space::MixSpace;
 pub use outline::{arch, blob, rounded_rectangle};
 pub use plugin::{GradMeshMobilePlugin, GradMeshPlugin, MeshCache};
 pub use render_pipeline::InstancedStats;
 pub use retained::{GradMeshHandle, RetainedWorld};
 pub use sdf2d::{
-    Dash2d, DashSnap, SdfGradient, SdfKind, SdfMaterial2d, SdfMaterial2dPlugin, unit_quad,
+    Dash2d, DashSnap, SdfCsgOp, SdfCsgPrimitive, SdfGradient, SdfKind, SdfMaterial2d,
+    SdfMaterial2dPlugin, unit_quad,
 };
 pub use sdf2d_polygon::SdfPolygonError;
 pub use shape::{
-    FlatShape, HeightfieldBorder, HeightfieldOptions, HoleEdge, NotFlat, SdfConvertError, Shape,
-    ShapeBounds, ShapeDetail, ShapePart, SweepFrame, SweepOpening, SweepOptions,
+    Anchor, FlatShape, HeightfieldBorder, HeightfieldOptions, HoleEdge, NotFlat, PartSpan,
+    SdfConvertError, Shape, ShapeBounds, ShapeDetail, ShapePart, SweepFrame, SweepOpening,
+    SweepOptions, WallOpening,
 };
 pub use spline::{BakedSpline, CatmullRomSpline, SplineError, SplineFrame};
 pub use standalone_pipeline::{StandaloneRenderPlugin, render_standalone_batches};
 pub use style::{
-    BlendMode, ColorMode, Dash, DashType, DirectionSpace, Noise, Rim, ShapeType, Stripes, Style,
+    BlendMode, ColorMode, ColorRamp, Dash, DashType, DirectionSpace, MAX_RAMP_STOPS, Noise, Rim,
+    ShapeType, Stripes, Style,
 };

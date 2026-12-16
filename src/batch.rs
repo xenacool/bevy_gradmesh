@@ -109,8 +109,8 @@ impl InstanceProperties {
     ) -> Self {
         let cm = match color_mode {
             ColorMode::Single => 0.0,
-            ColorMode::DualDirectional => 1.0,
-            ColorMode::DualRadial => 2.0,
+            ColorMode::DualDirectional | ColorMode::DirectionalRamp => 1.0,
+            ColorMode::DualRadial | ColorMode::RadialRamp => 2.0,
             // Height bands only exist on the material path.
             ColorMode::HeightBands => 0.0,
         };

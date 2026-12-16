@@ -95,6 +95,52 @@ fn oklch_mix(c1: vec3<f32>, c2: vec3<f32>, t: f32) -> vec3<f32> {
     return oklab_to_linear(vec3<f32>(lightness, chroma * cos(hue), chroma * sin(hue)));
 }
 
+fn km_r_to_ks(r: f32) -> f32 {
+    let rc = clamp(r, 0.01, 0.999);
+    let d = 1.0 - rc;
+    return (d * d) / (2.0 * rc);
+}
+
+fn km_ks_to_r(ks: f32) -> f32 {
+    return clamp(1.0 + ks - sqrt(ks * ks + 2.0 * ks), 0.0, 1.0);
+}
+
+fn km_lift(c: vec3<f32>) -> array<f32, 6> {
+    let r = clamp(c.x, 0.0, 1.0);
+    let g = clamp(c.y, 0.0, 1.0);
+    let b = clamp(c.z, 0.0, 1.0);
+    return array<f32, 6>(
+        b,
+        0.45 * g + 0.55 * b,
+        0.05 * r + 0.80 * g + 0.15 * b,
+        0.50 * r + 0.50 * g,
+        0.85 * r + 0.15 * g,
+        r,
+    );
+}
+
+fn km_integrate(s: array<f32, 6>) -> vec3<f32> {
+    return vec3<f32>(
+        0.20 * s[3] + 0.35 * s[4] + 0.45 * s[5],
+        0.30 * s[1] + 0.45 * s[2] + 0.25 * s[3],
+        0.65 * s[0] + 0.30 * s[1] + 0.05 * s[2],
+    );
+}
+
+fn kubelka_munk_mix(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
+    let sa = km_lift(a);
+    let sb = km_lift(b);
+    var sm: array<f32, 6>;
+    for (var i = 0; i < 6; i = i + 1) {
+        let ks = mix(km_r_to_ks(sa[i]), km_r_to_ks(sb[i]), t);
+        sm[i] = km_ks_to_r(ks);
+    }
+    let km = km_integrate(sm);
+    let err_a = a - km_integrate(sa);
+    let err_b = b - km_integrate(sb);
+    return clamp(km + mix(err_a, err_b, t), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 /// Mixes two sRGB-encoded colours in `space_code` and returns linear RGB.
 fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> vec3<f32> {
     let space = i32(round(space_code));
@@ -103,6 +149,9 @@ fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> 
     }
     let a = srgb_to_linear(a_srgb);
     let b = srgb_to_linear(b_srgb);
+    if (space == 4) {
+        return kubelka_munk_mix(a, b, t);
+    }
     if (space == 2) {
         return mix(a, b, t);
     }
@@ -133,11 +182,17 @@ struct SdfUniform {
     // y gap (world units, or 0..1 ratio in count mode), z offset (0..1 of a
     // period), w snap code (0 off, 1 tiling, 2 end to end)
     dash: vec4<f32>,
-    // x side or point count, y inner radius ratio (star), w vertex count (arbitrary polygon)
+    // x side or point count (or Segment radius), y inner radius ratio (star),
+    // z border width (0 = none), w vertex / CSG primitive count
     params: vec4<f32>,
-    // Up to 16 arbitrary polygon vertices, two per vec4 (xy then zw), relative to the
-    // centre of the bounds.
+    // Up to 16 arbitrary polygon vertices, or Segment / QuadraticBezier / CSG data.
     vertices: array<vec4<f32>, 8>,
+    // Single-pass border colour (sRGB + alpha) used when params.z > 0.0.
+    border_color: vec4<f32>,
+    // Optional 4-stop colour ramp (sRGB + alpha) when ramp_stops.w >= 0.0.
+    ramp_colors: array<vec4<f32>, 4>,
+    // Ascending ramp stop positions in [0, 1]; w < 0 disables the ramp.
+    ramp_stops: vec4<f32>,
 }
 
 // Material2d bind group is group 2 (view = 0, mesh = 1).
@@ -149,6 +204,111 @@ fn sd_rounded_rect(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let r = min(radius, min(half_size.x, half_size.y));
     let q = abs(p) - half_size + vec2<f32>(r, r);
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/// Analytic signed distance to a line segment `a`..`b` (subtract radius for a capsule).
+fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000001), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+/// Analytic unsigned distance to a quadratic Bézier curve `A` -> `B` -> `C` (Inigo Quilez).
+fn sd_quadratic_bezier(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>) -> f32 {
+    let a = B - A;
+    let b = A - 2.0 * B + C;
+    let c = a * 2.0;
+    let d = A - pos;
+    let bb = dot(b, b);
+    if (bb < 0.000001) {
+        return sd_segment(pos, A, C);
+    }
+    let kk = 1.0 / bb;
+    let kx = kk * dot(a, b);
+    let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+    let kz = kk * dot(d, a);
+    var res = 0.0;
+    let p = ky - kx * kx;
+    let p3 = p * p * p;
+    let q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+    var h = q * q + 4.0 * p3;
+    if (h >= 0.0) {
+        h = sqrt(h);
+        let x = (vec2<f32>(h, -h) - vec2<f32>(q)) * 0.5;
+        let uv = sign(x) * pow(abs(x), vec2<f32>(1.0 / 3.0));
+        let t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+        let qv = d + (c + b * t) * t;
+        res = dot(qv, qv);
+    } else {
+        let z = sqrt(-p);
+        let v = acos(clamp(q / (p * z * 2.0), -1.0, 1.0)) / 3.0;
+        let m = cos(v);
+        let n = sin(v) * 1.732050808;
+        let t = clamp(vec3<f32>(m + m, -n - m, n - m) * z - vec3<f32>(kx), vec3<f32>(0.0), vec3<f32>(1.0));
+        let q0 = d + (c + b * t.x) * t.x;
+        let q1 = d + (c + b * t.y) * t.y;
+        res = min(dot(q0, q0), dot(q1, q1));
+    }
+    return sqrt(res);
+}
+
+fn op_smooth_union(d1: f32, d2: f32, k: f32) -> f32 {
+    if (k <= 0.00001) {
+        return min(d1, d2);
+    }
+    let h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0);
+    return mix(d2, d1, h) - k * h * (1.0 - h);
+}
+
+fn sd_csg(p: vec2<f32>, count: i32) -> f32 {
+    var acc = 1e6;
+    let n = min(count, 4);
+    for (var i = 0; i < n; i = i + 1) {
+        let geom = sdf.vertices[i * 2];
+        let info = sdf.vertices[i * 2 + 1];
+        let lp = p - geom.xy;
+        var dp: f32;
+        if (info.x > 0.5) {
+            dp = sd_ellipse(lp, max(geom.zw, vec2<f32>(0.0001)));
+        } else {
+            dp = sd_rounded_rect(lp, geom.zw, info.w);
+        }
+        if (i == 0) {
+            acc = dp;
+        } else {
+            let op = i32(round(info.y));
+            if (op == 1) {
+                acc = op_smooth_union(acc, dp, info.z);
+            } else if (op == 2) {
+                acc = max(acc, -dp);
+            } else if (op == 3) {
+                acc = max(acc, dp);
+            } else {
+                acc = min(acc, dp);
+            }
+        }
+    }
+    return acc;
+}
+
+fn eval_sdf_ramp(t: f32, stops: array<vec4<f32>, 4>, pos: vec4<f32>, space_code: f32) -> vec4<f32> {
+    if (t <= pos.x) {
+        return vec4<f32>(srgb_to_linear(stops[0].rgb), stops[0].a);
+    }
+    if (t <= pos.y) {
+        let u = clamp((t - pos.x) / max(pos.y - pos.x, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[0].rgb, stops[1].rgb, u, space_code), mix(stops[0].a, stops[1].a, u));
+    }
+    if (t <= pos.z) {
+        let u = clamp((t - pos.y) / max(pos.z - pos.y, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[1].rgb, stops[2].rgb, u, space_code), mix(stops[1].a, stops[2].a, u));
+    }
+    if (t <= pos.w) {
+        let u = clamp((t - pos.z) / max(pos.w - pos.z, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[2].rgb, stops[3].rgb, u, space_code), mix(stops[2].a, stops[3].a, u));
+    }
+    return vec4<f32>(srgb_to_linear(stops[3].rgb), stops[3].a);
 }
 
 /// Approximate signed distance to an ellipse with radii `radii` (exact for circles).
@@ -425,6 +585,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         d = sd_star(p, half_size.x, sdf.params.y, sdf.params.x);
     } else if (kind == 4) {
         d = sd_polygon_loop(p, i32(round(sdf.params.w)));
+    } else if (kind == 5) {
+        let seg = sdf.vertices[0];
+        d = sd_segment(p, seg.xy, seg.zw) - sdf.params.x;
+    } else if (kind == 6) {
+        let v0 = sdf.vertices[0];
+        let v1 = sdf.vertices[1];
+        d = sd_quadratic_bezier(p, v0.xy, v0.zw, v1.xy) - v1.z;
+    } else if (kind == 7) {
+        d = sd_csg(p, i32(round(sdf.params.w)));
     } else {
         d = sd_rounded_rect(p, half_size, sdf.size.z);
     }
@@ -481,9 +650,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var rgb = srgb_to_linear(sdf.color.rgb);
     var alpha = sdf.color.w;
-    if (mode >= 1) {
+    if (sdf.ramp_stops.w >= 0.0 && mode >= 1) {
+        let ramp = eval_sdf_ramp(progress, sdf.ramp_colors, sdf.ramp_stops, sdf.gradient.w);
+        rgb = ramp.rgb;
+        alpha = ramp.a;
+    } else if (mode >= 1) {
         rgb = mix_colors(sdf.color.rgb, sdf.secondary_color.rgb, progress, sdf.gradient.w);
         alpha = mix(sdf.color.w, sdf.secondary_color.w, progress);
+    }
+
+    // Single-pass fill + border compositing when border width > 0 and not in rim-only mode.
+    let border_width = sdf.params.z;
+    if (border_width > 0.0 && rim_width <= 0.0) {
+        let border_mix = clamp(0.5 + (d + border_width) / pixel, 0.0, 1.0);
+        let b_rgb = srgb_to_linear(sdf.border_color.rgb);
+        let b_alpha = sdf.border_color.w;
+        rgb = mix(rgb, b_rgb, border_mix);
+        alpha = mix(alpha, b_alpha, border_mix);
     }
 
     var output_color = vec4<f32>(rgb, alpha * coverage);

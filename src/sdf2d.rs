@@ -55,6 +55,12 @@ pub enum SdfKind {
     Star,
     /// Polygon through up to 16 given vertices, concave outlines allowed.
     ArbitraryPolygon,
+    /// Analytic capsule / line segment with rounded end caps.
+    Segment,
+    /// Analytic quadratic Bézier stroke with rounded end caps.
+    QuadraticBezier,
+    /// Fixed-capacity smooth-boolean CSG composition (up to 4 primitives).
+    Csg,
 }
 
 impl SdfKind {
@@ -65,6 +71,67 @@ impl SdfKind {
             Self::Polygon => 2.0,
             Self::Star => 3.0,
             Self::ArbitraryPolygon => 4.0,
+            Self::Segment => 5.0,
+            Self::QuadraticBezier => 6.0,
+            Self::Csg => 7.0,
+        }
+    }
+}
+
+/// Boolean operation combining a primitive into an [`SdfMaterial2d::csg`] composition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SdfCsgOp {
+    /// Sharp union (`min(d1, d2)`).
+    Union,
+    /// Smooth polynomial union with blend radius `k`.
+    SmoothUnion(f32),
+    /// Subtract this primitive from the accumulated shape (`max(d1, -d2)`).
+    Subtract,
+    /// Intersect this primitive with the accumulated shape (`max(d1, d2)`).
+    Intersect,
+}
+
+impl SdfCsgOp {
+    fn gpu_code_and_k(self) -> (f32, f32) {
+        match self {
+            Self::Union => (0.0, 0.0),
+            Self::SmoothUnion(k) => (1.0, if k.is_finite() { k.max(0.0) } else { 0.0 }),
+            Self::Subtract => (2.0, 0.0),
+            Self::Intersect => (3.0, 0.0),
+        }
+    }
+}
+
+/// Primitive node inside an [`SdfMaterial2d::csg`] composition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SdfCsgPrimitive {
+    /// Axis-aligned rectangle with optional corner radius.
+    Rect {
+        center: Vec2,
+        size: Vec2,
+        corner_radius: f32,
+    },
+    /// Circle with `radius` centered at `center`.
+    Circle { center: Vec2, radius: f32 },
+    /// Ellipse with `radii` centered at `center`.
+    Ellipse { center: Vec2, radii: Vec2 },
+}
+
+impl SdfCsgPrimitive {
+    fn bounds(self) -> (Vec2, Vec2) {
+        match self {
+            Self::Rect { center, size, .. } => {
+                let h = size.abs() * 0.5;
+                (center - h, center + h)
+            }
+            Self::Circle { center, radius } => {
+                let h = Vec2::splat(radius.abs());
+                (center - h, center + h)
+            }
+            Self::Ellipse { center, radii } => {
+                let h = radii.abs();
+                (center - h, center + h)
+            }
         }
     }
 }
@@ -86,12 +153,18 @@ pub struct SdfUniform {
     /// `x` dash length (> 0) or minus the dash count (< 0), `0` for no dashes;
     /// `y` gap, `z` offset, `w` snap code (see [`Dash2d`]).
     pub dash: Vec4,
-    /// `x` side or point count, `y` inner radius ratio (stars), `w` vertex count
-    /// (arbitrary polygons). Unused by rect and ellipse.
+    /// `x` side or point count (or stroke radius for `Segment`), `y` inner radius
+    /// ratio (stars), `z` border width (`0` = no border), `w` vertex / CSG primitive count.
     pub params: Vec4,
-    /// Up to 16 arbitrary polygon vertices, two per `Vec4` (`xy` then `zw`),
-    /// relative to the centre of the shape's bounds.
+    /// Up to 16 arbitrary polygon vertices (or Segment/QuadraticBezier/CSG data),
+    /// packed into 8 `Vec4`s.
     pub vertices: [Vec4; 8],
+    /// Single-pass border colour (sRGB + alpha) used when `params.z > 0.0`.
+    pub border_color: Vec4,
+    /// Optional 4-stop colour ramp (sRGB + alpha) used when `ramp_stops.w >= 0.0`.
+    pub ramp_colors: [Vec4; 4],
+    /// Ascending ramp stop positions in `[0, 1]`; `w < 0.0` disables the ramp.
+    pub ramp_stops: Vec4,
 }
 
 /// How a [`SdfMaterial2d`] colours its pixels.
@@ -288,6 +361,9 @@ impl SdfMaterial2d {
                 dash: Vec4::ZERO,
                 params: Vec4::ZERO,
                 vertices: [Vec4::ZERO; 8],
+                border_color: Vec4::ZERO,
+                ramp_colors: [Vec4::ONE; 4],
+                ramp_stops: Vec4::new(0.0, 0.0, 0.0, -1.0),
             },
         }
     }
@@ -308,6 +384,109 @@ impl SdfMaterial2d {
     #[must_use]
     pub fn disc(radius: f32) -> Self {
         Self::ellipse(Vec2::splat(radius))
+    }
+
+    /// An analytic capsule / line segment from `a` to `b` with rounded end caps of `radius`.
+    #[must_use]
+    pub fn segment(a: Vec2, b: Vec2, radius: f32) -> Self {
+        let r = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
+        let min = a.min(b) - Vec2::splat(r);
+        let max = a.max(b) + Vec2::splat(r);
+        let center = (min + max) * 0.5;
+        let size = (max - min).max(Vec2::splat(1e-3));
+        let la = a - center;
+        let lb = b - center;
+        let mut mat = Self::new(SdfKind::Segment, size);
+        mat.uniform.params.x = r;
+        mat.uniform.vertices[0] = Vec4::new(la.x, la.y, lb.x, lb.y);
+        mat
+    }
+
+    /// An analytic quadratic Bézier stroke (`a` -> control `b` -> `c`) with rounded end caps of `radius`.
+    #[must_use]
+    pub fn quadratic_bezier(a: Vec2, b: Vec2, c: Vec2, radius: f32) -> Self {
+        let r = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
+        let min = a.min(b).min(c) - Vec2::splat(r);
+        let max = a.max(b).max(c) + Vec2::splat(r);
+        let center = (min + max) * 0.5;
+        let size = (max - min).max(Vec2::splat(1e-3));
+        let la = a - center;
+        let lb = b - center;
+        let lc = c - center;
+        let mut mat = Self::new(SdfKind::QuadraticBezier, size);
+        mat.uniform.vertices[0] = Vec4::new(la.x, la.y, lb.x, lb.y);
+        mat.uniform.vertices[1] = Vec4::new(lc.x, lc.y, r, 0.0);
+        mat
+    }
+
+    /// A fixed-capacity (up to 4 primitives) smooth-boolean CSG composition evaluated in one pass.
+    ///
+    /// `quad_scale()` automatically includes all child primitive bounds plus smooth-union radius padding.
+    #[must_use]
+    pub fn csg(items: &[(SdfCsgOp, SdfCsgPrimitive)]) -> Self {
+        let count = items.len().min(4);
+        if count == 0 {
+            return Self::disc(1.0);
+        }
+        let mut min_p = Vec2::splat(f32::MAX);
+        let mut max_p = Vec2::splat(f32::MIN);
+        let mut max_k = 0.0_f32;
+        for &(op, prim) in &items[..count] {
+            let (bmin, bmax) = prim.bounds();
+            min_p = min_p.min(bmin);
+            max_p = max_p.max(bmax);
+            let (_, k) = op.gpu_code_and_k();
+            max_k = max_k.max(k);
+        }
+        let center = (min_p + max_p) * 0.5;
+        let size = (max_p - min_p + Vec2::splat(max_k * 2.0)).max(Vec2::splat(1e-3));
+        let mut mat = Self::new(SdfKind::Csg, size);
+        mat.uniform.params.w = count as f32;
+        for (i, &(op, prim)) in items[..count].iter().enumerate() {
+            let (op_code, k) = op.gpu_code_and_k();
+            let (c, h, prim_kind, cr) = match prim {
+                SdfCsgPrimitive::Rect {
+                    center: pc,
+                    size: ps,
+                    corner_radius,
+                } => (pc - center, ps.abs() * 0.5, 0.0, corner_radius.max(0.0)),
+                SdfCsgPrimitive::Circle { center: pc, radius } => {
+                    (pc - center, Vec2::splat(radius.abs()), 1.0, 0.0)
+                }
+                SdfCsgPrimitive::Ellipse { center: pc, radii } => {
+                    (pc - center, radii.abs(), 1.0, 0.0)
+                }
+            };
+            mat.uniform.vertices[i * 2] = Vec4::new(c.x, c.y, h.x, h.y);
+            mat.uniform.vertices[i * 2 + 1] = Vec4::new(prim_kind, op_code, k, cr);
+        }
+        mat
+    }
+
+    /// Draws an anti-aliased colored border of `width` world units inside the shape's outer edge
+    /// in a single pass while keeping the interior fill intact.
+    #[must_use]
+    pub fn with_border(mut self, width: f32, color: Color) -> Self {
+        self.uniform.params.z = if width.is_finite() { width.max(0.0) } else { 0.0 };
+        self.uniform.border_color = srgb_vec4(color);
+        self
+    }
+
+    /// Sets a multi-stop colour ramp (up to 4 `(position, Color)` stops) evaluated in the
+    /// material's [`MixSpace`] along the active gradient mode (defaults to linear if single-color).
+    #[must_use]
+    pub fn with_color_ramp(mut self, stops: &[(f32, Color)]) -> Self {
+        let ramp = crate::style::ColorRamp::from_stops(stops);
+        for i in 0..4 {
+            self.uniform.ramp_colors[i] = srgb_vec4(ramp.colors[i]);
+        }
+        self.uniform.ramp_stops = Vec4::from_array(ramp.positions);
+        self.uniform.color = self.uniform.ramp_colors[0];
+        self.uniform.secondary_color = self.uniform.ramp_colors[3];
+        if self.uniform.gradient.z < 0.5 {
+            self.uniform.gradient.z = SdfGradient::Linear.gpu_code();
+        }
+        self
     }
 
     /// Sets the corner radius of a rectangle (clamped to half the shortest side).
@@ -538,8 +717,34 @@ impl SdfMaterial2d {
                 ),
                 gradient,
                 dash,
-                params: near.params,
+                params: Vec4::new(
+                    near.params.x,
+                    near.params.y,
+                    mix(a.params.z, b.params.z),
+                    near.params.w,
+                ),
                 vertices: near.vertices,
+                border_color: mixed(a.border_color, b.border_color),
+                ramp_colors: if a.ramp_stops.w >= 0.0 && b.ramp_stops.w >= 0.0 {
+                    [
+                        mixed(a.ramp_colors[0], b.ramp_colors[0]),
+                        mixed(a.ramp_colors[1], b.ramp_colors[1]),
+                        mixed(a.ramp_colors[2], b.ramp_colors[2]),
+                        mixed(a.ramp_colors[3], b.ramp_colors[3]),
+                    ]
+                } else {
+                    near.ramp_colors
+                },
+                ramp_stops: if a.ramp_stops.w >= 0.0 && b.ramp_stops.w >= 0.0 {
+                    Vec4::new(
+                        mix(a.ramp_stops.x, b.ramp_stops.x),
+                        mix(a.ramp_stops.y, b.ramp_stops.y),
+                        mix(a.ramp_stops.z, b.ramp_stops.z),
+                        mix(a.ramp_stops.w, b.ramp_stops.w),
+                    )
+                } else {
+                    near.ramp_stops
+                },
             },
         }
     }
@@ -799,5 +1004,71 @@ mod tests {
         let down = up.clone().with_gradient_direction(Vec2::NEG_Y);
         let g = up.lerp(&down, 0.5).uniform.gradient;
         assert!((Vec2::new(g.x, g.y).length() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn border_packs_and_lerps_cleanly() {
+        let a = SdfMaterial2d::rect(Vec2::new(100.0, 60.0))
+            .with_color(Color::srgb(0.2, 0.4, 0.8))
+            .with_border(4.0, Color::srgb(1.0, 0.0, 0.0));
+        let b = SdfMaterial2d::rect(Vec2::new(100.0, 60.0))
+            .with_color(Color::srgb(0.2, 0.4, 0.8))
+            .with_border(12.0, Color::srgb(0.0, 0.0, 1.0));
+        assert_eq!(a.uniform.params.z, 4.0);
+        let mid = a.lerp(&b, 0.5);
+        assert!((mid.uniform.params.z - 8.0).abs() < 1e-5);
+        assert!(mid.uniform.border_color.x > 0.1 && mid.uniform.border_color.z > 0.1);
+    }
+
+    #[test]
+    fn segment_bezier_and_csg_pack_and_bound_quad_scale() {
+        let seg = SdfMaterial2d::segment(Vec2::new(-30.0, 0.0), Vec2::new(30.0, 0.0), 8.0);
+        assert_eq!(seg.uniform.shape.x, SdfKind::Segment.gpu_code());
+        assert_eq!(seg.uniform.params.x, 8.0);
+        assert!(seg.quad_scale().x >= 76.0 && seg.quad_scale().y >= 16.0);
+
+        let bez = SdfMaterial2d::quadratic_bezier(
+            Vec2::new(-40.0, 0.0),
+            Vec2::new(0.0, 50.0),
+            Vec2::new(40.0, 0.0),
+            6.0,
+        );
+        assert_eq!(bez.uniform.shape.x, SdfKind::QuadraticBezier.gpu_code());
+        assert_eq!(bez.uniform.vertices[1].z, 6.0);
+        assert!(bez.quad_scale().x >= 92.0 && bez.quad_scale().y >= 62.0);
+
+        let csg = SdfMaterial2d::csg(&[
+            (
+                SdfCsgOp::Union,
+                SdfCsgPrimitive::Circle {
+                    center: Vec2::new(-20.0, 0.0),
+                    radius: 25.0,
+                },
+            ),
+            (
+                SdfCsgOp::SmoothUnion(12.0),
+                SdfCsgPrimitive::Circle {
+                    center: Vec2::new(20.0, 0.0),
+                    radius: 25.0,
+                },
+            ),
+        ]);
+        assert_eq!(csg.uniform.shape.x, SdfKind::Csg.gpu_code());
+        assert_eq!(csg.uniform.params.w, 2.0);
+        // Width must cover [-45, +45] = 90 plus smooth-union padding 2*12 = 24 -> >= 114.
+        assert!(csg.quad_scale().x >= 114.0);
+    }
+
+    #[test]
+    fn sdf_color_ramp_packs_sorted_stops() {
+        let m = SdfMaterial2d::disc(50.0).with_color_ramp(&[
+            (1.0, Color::srgb(1.0, 1.0, 0.0)),
+            (0.0, Color::srgb(0.0, 0.0, 1.0)),
+            (0.5, Color::srgb(0.0, 1.0, 0.5)),
+        ]);
+        assert!(m.uniform.ramp_stops.w >= 0.0);
+        assert_eq!(m.uniform.ramp_stops.x, 0.0);
+        assert_eq!(m.uniform.ramp_stops.y, 0.5);
+        assert_eq!(m.uniform.ramp_stops.z, 1.0);
     }
 }

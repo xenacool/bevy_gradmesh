@@ -107,6 +107,52 @@ fn oklch_mix(c1: vec3<f32>, c2: vec3<f32>, t: f32) -> vec3<f32> {
     return oklab_to_linear(vec3<f32>(lightness, chroma * cos(hue), chroma * sin(hue)));
 }
 
+fn km_r_to_ks(r: f32) -> f32 {
+    let rc = clamp(r, 0.01, 0.999);
+    let d = 1.0 - rc;
+    return (d * d) / (2.0 * rc);
+}
+
+fn km_ks_to_r(ks: f32) -> f32 {
+    return clamp(1.0 + ks - sqrt(ks * ks + 2.0 * ks), 0.0, 1.0);
+}
+
+fn km_lift(c: vec3<f32>) -> array<f32, 6> {
+    let r = clamp(c.x, 0.0, 1.0);
+    let g = clamp(c.y, 0.0, 1.0);
+    let b = clamp(c.z, 0.0, 1.0);
+    return array<f32, 6>(
+        b,
+        0.45 * g + 0.55 * b,
+        0.05 * r + 0.80 * g + 0.15 * b,
+        0.50 * r + 0.50 * g,
+        0.85 * r + 0.15 * g,
+        r,
+    );
+}
+
+fn km_integrate(s: array<f32, 6>) -> vec3<f32> {
+    return vec3<f32>(
+        0.20 * s[3] + 0.35 * s[4] + 0.45 * s[5],
+        0.30 * s[1] + 0.45 * s[2] + 0.25 * s[3],
+        0.65 * s[0] + 0.30 * s[1] + 0.05 * s[2],
+    );
+}
+
+fn kubelka_munk_mix(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
+    let sa = km_lift(a);
+    let sb = km_lift(b);
+    var sm: array<f32, 6>;
+    for (var i = 0; i < 6; i = i + 1) {
+        let ks = mix(km_r_to_ks(sa[i]), km_r_to_ks(sb[i]), t);
+        sm[i] = km_ks_to_r(ks);
+    }
+    let km = km_integrate(sm);
+    let err_a = a - km_integrate(sa);
+    let err_b = b - km_integrate(sb);
+    return clamp(km + mix(err_a, err_b, t), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 /// Mixes two sRGB-encoded colours in `space_code` and returns linear RGB.
 fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> vec3<f32> {
     let space = i32(round(space_code));
@@ -115,6 +161,9 @@ fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> 
     }
     let a = srgb_to_linear(a_srgb);
     let b = srgb_to_linear(b_srgb);
+    if (space == 4) {
+        return kubelka_munk_mix(a, b, t);
+    }
     if (space == 2) {
         return mix(a, b, t);
     }
@@ -452,7 +501,7 @@ fn compute_gradient_progress_material(in: VertexOutput) -> f32 {
 
     let has_explicit_bounds = !all(gradmesh.world_center == vec4<f32>(0.0));
 
-    if (color_mode == 1) {
+    if (color_mode == 1 || color_mode == 4) {
         // Directional gradient: project object-space position onto the gradient
         // direction, normalized by the shape's half-extent along `normalized_dir`.
         let normalized_dir = normalize(dir);
@@ -475,7 +524,7 @@ fn compute_gradient_progress_material(in: VertexOutput) -> f32 {
         }
         let progress = dot(object_pos, normalized_dir) / (2.0 * half_range) + 0.5;
         return clamp(progress, 0.0, 1.0);
-    } else if (color_mode == 2) {
+    } else if (color_mode == 2 || color_mode == 5) {
         // Radial gradient: distance from shape center, normalized by half-extent.
         if (has_explicit_bounds) {
             let object_pos = in.world_position.xyz - gradmesh.world_center.xyz;
@@ -552,6 +601,50 @@ fn height_band_color(y: f32) -> vec4<f32> {
     return c;
 }
 
+/// Evaluates a 4-stop color ramp (sRGB + alpha in `stops`, ascending positions in `pos`)
+/// in `space_code`, returning linear RGB + interpolated alpha.
+fn eval_color_ramp(
+    t: f32,
+    stops: array<vec4<f32>, 4>,
+    pos: vec4<f32>,
+    space_code: f32,
+) -> vec4<f32> {
+    if (t <= pos.x) {
+        return vec4<f32>(srgb_to_linear(stops[0].rgb), stops[0].a);
+    }
+    if (t <= pos.y) {
+        let u = clamp((t - pos.x) / max(pos.y - pos.x, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[0].rgb, stops[1].rgb, u, space_code), mix(stops[0].a, stops[1].a, u));
+    }
+    if (t <= pos.z) {
+        let u = clamp((t - pos.y) / max(pos.z - pos.y, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[1].rgb, stops[2].rgb, u, space_code), mix(stops[1].a, stops[2].a, u));
+    }
+    if (t <= pos.w) {
+        let u = clamp((t - pos.z) / max(pos.w - pos.z, 0.00001), 0.0, 1.0);
+        return vec4<f32>(mix_colors(stops[2].rgb, stops[3].rgb, u, space_code), mix(stops[2].a, stops[3].a, u));
+    }
+    return vec4<f32>(srgb_to_linear(stops[3].rgb), stops[3].a);
+}
+
+/// Scalar height field used for procedural micro-relief normal perturbation.
+fn eval_relief_height(p: vec3<f32>) -> f32 {
+    var h = 0.0;
+    let has_noise = gradmesh.noise.y > 0.0;
+    let has_stripes = gradmesh.stripes_amount.x > 0.0;
+    if (has_noise) {
+        h += value_noise(p * max(gradmesh.noise.x, 0.0001)) * gradmesh.noise.y;
+    }
+    if (has_stripes) {
+        let phase = dot(p, gradmesh.stripes.xyz) * gradmesh.stripes.w * TAU;
+        h += 0.5 * sin(phase) * gradmesh.stripes_amount.x;
+    }
+    if (!has_noise && !has_stripes) {
+        h = value_noise(p * 4.0);
+    }
+    return h;
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -561,13 +654,20 @@ fn fragment(
 
     let progress = compute_gradient_progress_material(in);
 
-    // Colour mode 3 colours by world height instead of by gradient.
-    let by_height = gradmesh.flags.x > 2.5;
+    let color_mode = i32(round(gradmesh.flags.x));
+    let by_height = color_mode == 3;
+    let by_ramp = color_mode == 4 || color_mode == 5;
     let band = height_band_color(in.world_position.y);
+    var ramp_sample = vec4<f32>(0.0);
+    if (by_ramp) {
+        ramp_sample = eval_color_ramp(progress, gradmesh.bands, gradmesh.band_heights, gradmesh.flags.w);
+    }
 
     var base_color = srgb_to_linear(gradmesh.color.rgb);
     if (by_height) {
         base_color = band.rgb;
+    } else if (by_ramp) {
+        base_color = ramp_sample.rgb;
     } else if (gradmesh.flags.x > 0.5) {
         base_color = mix_colors(
             gradmesh.color.rgb,
@@ -619,6 +719,23 @@ fn fragment(
 
     pbr_input.material.base_color = vec4<f32>(base_color, pbr_input.material.base_color.a);
 
+    // Procedural micro-relief normal perturbation (`stripes_amount.y` = relief_strength).
+    if (gradmesh.stripes_amount.y > 0.0) {
+        var relief_pos = in.world_position.xyz;
+        if (gradmesh.noise.z <= 0.5) {
+            relief_pos = local_position(in);
+        }
+        let eps = 0.015 / max(gradmesh.noise.x, 1.0);
+        let h0 = eval_relief_height(relief_pos);
+        let hx = eval_relief_height(relief_pos + vec3<f32>(eps, 0.0, 0.0));
+        let hy = eval_relief_height(relief_pos + vec3<f32>(0.0, eps, 0.0));
+        let hz = eval_relief_height(relief_pos + vec3<f32>(0.0, 0.0, eps));
+        let grad = vec3<f32>(hx - h0, hy - h0, hz - h0) / eps;
+        let n = normalize(pbr_input.N);
+        let g_tan = grad - n * dot(grad, n);
+        pbr_input.N = normalize(n - g_tan * gradmesh.stripes_amount.y);
+    }
+
     // Rim light: emission that grows towards the silhouette.
     if (gradmesh.rim.w > 0.0) {
         let n_dot_v = clamp(dot(normalize(pbr_input.N), normalize(pbr_input.V)), 0.0, 1.0);
@@ -652,6 +769,8 @@ fn fragment(
     var alpha_w = gradmesh.color.w;
     if (by_height) {
         alpha_w = band.a;
+    } else if (by_ramp) {
+        alpha_w = ramp_sample.a;
     } else if (gradmesh.flags.x > 0.5) {
         alpha_w = mix(gradmesh.color.w, gradmesh.secondary_color.w, progress);
     }
