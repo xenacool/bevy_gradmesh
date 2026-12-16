@@ -96,21 +96,63 @@ fn distinct_sampled_colours(image: &Image) -> usize {
     colours.len()
 }
 
-/// Number of frames in a GIF, counted by decoding every one of them.
-fn gif_frame_count(path: &Path) -> usize {
+/// Returns `(total_frames, black_frames)` by decoding and compositing every frame onto an RGBA canvas.
+fn gif_frame_stats(path: &Path) -> (usize, usize) {
     let file = File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut decoder = gif::DecodeOptions::new()
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = opts
         .read_info(BufReader::new(file))
         .unwrap_or_else(|e| panic!("{} is not a decodable GIF: {e}", path.display()));
-    let mut frames = 0;
-    while decoder
+    let screen_w = usize::from(decoder.width());
+    let screen_h = usize::from(decoder.height());
+    let mut canvas = vec![0u8; screen_w * screen_h * 4];
+    let mut frames = 0usize;
+    let mut black_frames = 0usize;
+    while let Some(frame) = decoder
         .read_next_frame()
         .unwrap_or_else(|e| panic!("{}: frame {frames} is broken: {e}", path.display()))
-        .is_some()
     {
+        let fw = usize::from(frame.width);
+        let fh = usize::from(frame.height);
+        let fx = usize::from(frame.left);
+        let fy = usize::from(frame.top);
+        let buf = &frame.buffer;
+        for y in 0..fh {
+            let cy = fy + y;
+            if cy >= screen_h {
+                continue;
+            }
+            for x in 0..fw {
+                let cx = fx + x;
+                if cx >= screen_w {
+                    continue;
+                }
+                let src = (y * fw + x) * 4;
+                if buf[src + 3] > 0 {
+                    let dst = (cy * screen_w + cx) * 4;
+                    canvas[dst..dst + 4].copy_from_slice(&buf[src..src + 4]);
+                }
+            }
+        }
+        // Sample a 16x16 grid of the composited frame to detect solid-black captures.
+        let mut sum: u64 = 0;
+        let mut samples: u64 = 0;
+        for gy in 0..16 {
+            let y = gy * screen_h / 16;
+            for gx in 0..16 {
+                let x = gx * screen_w / 16;
+                let i = (y * screen_w + x) * 4;
+                sum += u64::from(canvas[i]) + u64::from(canvas[i + 1]) + u64::from(canvas[i + 2]);
+                samples += 3;
+            }
+        }
+        if samples > 0 && (sum as f64 / samples as f64) < 2.0 {
+            black_frames += 1;
+        }
         frames += 1;
     }
-    frames
+    (frames, black_frames)
 }
 
 #[test]
@@ -172,8 +214,12 @@ fn animations_are_animated_gifs_with_many_frames() {
         if !full.exists() {
             continue;
         }
-        let frames = gif_frame_count(&full);
-        assert!(frames >= 30, "{path} has only {frames} frames, a second of animation is 30");
+        let (frames, black_frames) = gif_frame_stats(&full);
+        assert!(frames >= 30, "{path} has only {frames} frames, a second of animation is at least 30");
+        assert_eq!(
+            black_frames, 0,
+            "{path} has {black_frames}/{frames} solid-black frames (display occluded/asleep during capture?)"
+        );
     }
 }
 

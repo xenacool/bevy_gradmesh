@@ -180,3 +180,17 @@ path = "examples/sdf_lerp.rs"
 name = "spline_relax_and_twist"
 path = "examples/spline_relax_and_twist.rs"
 required-features = ["pbr"]
+
+[[example]]
+name = "architecture"
+path = "examples/architecture.rs"
+required-features = ["pbr"]
+
+[[example]]
+name = "ramps_and_relief"
+path = "examples/ramps_and_relief.rs"
+required-features = ["pbr"]
+
+[[example]]
+name = "sdf_csg"
+path = "examples/sdf_csg.rs"

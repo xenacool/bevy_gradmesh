@@ -222,7 +222,7 @@ fn setup(
         ));
     }
 
-    // The same round hole cut three ways, cheapest first.
+    // The same round hole cut three ways, cheapest first, plus a per-vertex colored heatmap chunk.
     let small_style = Style::shaded(Color::srgb(0.42, 0.62, 0.32), 0.5).with_perceptual_roughness(0.9);
     let levels = [
         (HoleEdge::Cells, "HoleEdge::Cells"),
@@ -231,7 +231,7 @@ fn setup(
     ];
     let mut counts = Vec::new();
     for (index, (edge, name)) in levels.into_iter().enumerate() {
-        let x = (index as f32 - 1.0) * 6.6;
+        let x = -8.7 + index as f32 * 5.8;
         let z = 12.5;
         let shape = Shape::heightfield_with_options(
             Arc::from(small_heights()),
@@ -251,7 +251,43 @@ fn setup(
         ));
         spawn_world_label(
             &mut commands,
-            &format!("{name}: {triangles} triangles"),
+            &format!("{name}: {triangles} tris"),
+            Vec3::new(x, 0.9, z + SMALL_EXTENT / 2.0 + 0.4),
+        );
+    }
+    // 4th front chunk: continuous per-vertex colors via HeightfieldOptions::with_colors (1 pooled material).
+    {
+        let x = 8.7;
+        let z = 12.5;
+        let heights = small_heights();
+        let colors: Vec<Color> = heights
+            .iter()
+            .enumerate()
+            .map(|(i, &h)| {
+                let col = (i as u32 % SMALL_SAMPLES) as f32 / (SMALL_SAMPLES - 1) as f32;
+                let row = (i as u32 / SMALL_SAMPLES) as f32 / (SMALL_SAMPLES - 1) as f32;
+                let elev = ((h - 0.2) / 0.3).clamp(0.0, 1.0);
+                Color::srgb(0.15 + 0.85 * col, 0.25 + 0.65 * elev, 0.9 - 0.7 * row)
+            })
+            .collect();
+        let heatmap = Shape::heightfield_with_options(
+            Arc::from(heights),
+            UVec2::splat(SMALL_SAMPLES),
+            Vec2::splat(SMALL_EXTENT),
+            HeightfieldOptions::default().with_colors(colors),
+        );
+        let white_mat = pool.get_or_add(
+            &Style::opaque(Color::WHITE).with_perceptual_roughness(0.85),
+            &mut materials,
+        );
+        commands.spawn((
+            Mesh3d(cache.get_or_build_handle(&heatmap, &mut meshes)),
+            MeshMaterial3d(white_mat),
+            Transform::from_xyz(x, 0.0, z),
+        ));
+        spawn_world_label(
+            &mut commands,
+            "with_colors (vertex heatmap)",
             Vec3::new(x, 0.9, z + SMALL_EXTENT / 2.0 + 0.4),
         );
     }

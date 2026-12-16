@@ -46,7 +46,7 @@ Multi-stop directional and radial color ramps (up to 4 `(position, Color)` stops
 `MixSpace::mix` / `Style::lerp` blend on the CPU in the same space, so an
 animated blend matches the shader gradient.
 
-*The same gradient compared across OKLAB, OKLCH, linear RGB and sRGB mix spaces. Run `cargo run --example mix_spaces` to reproduce it.*
+*The same gradient compared across OKLAB, OKLCH, linear RGB, sRGB and Kubelka-Munk mix spaces. Run `cargo run --example mix_spaces` to reproduce it.*
 
 ## Blending Styles and Shapes
 

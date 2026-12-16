@@ -139,13 +139,20 @@ fn setup(
         Vec3::new(0.0, 70.0, 0.0),
     );
 
-    // --- Spiral: teal -> butter from the centre outwards ---
+    // --- Tapered 2D ribbon spiral: teal -> butter (verifies Shape::ribbon_2d) ---
+    let spiral = spiral_points(4, 90.0);
+    let spiral_widths: Vec<f32> = (0..spiral.len())
+        .map(|i| {
+            let t = i as f32 / (spiral.len().saturating_sub(1)).max(1) as f32;
+            2.0 + 18.0 * t
+        })
+        .collect();
     spawn_line(
         &mut commands,
-        Shape::polyline_2d(spiral_points(4, 90.0), 7.0, false, 8),
+        Shape::ribbon_2d(spiral, spiral_widths, false),
         gradient(TEAL, BUTTER),
         Vec3::new(0.0, -10.0, 0.0),
-        "Spiral",
+        "Tapered Ribbon",
         Vec3::new(0.0, 120.0, 0.0),
     );
     let _ = MINT;

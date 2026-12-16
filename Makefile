@@ -1,15 +1,18 @@
-EXAMPLES = hello_sphere shapes styles style_lerp mix_spaces curves animated_curves_3d pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sdf_lerp sweep terrain road spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d
+EXAMPLES = hello_sphere shapes architecture styles style_lerp ramps_and_relief mix_spaces curves animated_curves_3d pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sdf_lerp sdf_csg sweep terrain road spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d
 
 # Examples that change over time are recorded as animated GIF; the rest are still PNGs.
-STILLS = hello_sphere shapes styles mix_spaces curves pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sweep terrain road
-# Animations are downscaled to keep each file well under a megabyte.
+STILLS = hello_sphere shapes architecture styles mix_spaces curves pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sweep terrain road
+# Animations are downscaled and palette-optimized to keep each file compact and sharp.
 ANIMATION_WIDTH = 480
-ANIMATIONS = style_lerp animated_curves_3d sdf_lerp spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d
+ANIMATION_FPS = 20
+ANIMATIONS = style_lerp ramps_and_relief animated_curves_3d sdf_lerp sdf_csg spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d
 
 # Examples that require the pbr feature (required-features in Cargo.toml).
 # The capture macros add --features pbr for these so screenshot capture doesn't fail.
 # Each gets a flag variable so exact matching works (findstring is substring-only).
 pbr_example_hello_sphere = 1
+pbr_example_architecture = 1
+pbr_example_ramps_and_relief = 1
 pbr_example_lod_and_culling = 1
 pbr_example_animated_curves_3d = 1
 pbr_example_style_lerp = 1
@@ -54,7 +57,9 @@ define capture_screenshot
 	@echo "=== Capturing $(1) screenshot ==="
 	$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 120 cargo run --example $(1) $(call pbr_flag,$(1)) 2>&1 || true
 	@if [ -f screenshot_$(1).png ]; then \
-		if command -v pngcrush >/dev/null 2>&1; then \
+		if command -v ffmpeg >/dev/null 2>&1; then \
+			ffmpeg -y -v error -i screenshot_$(1).png -vf "scale='min(1280,iw)':-1:flags=lanczos" screenshots/screenshot_$(1).png && rm -f screenshot_$(1).png; \
+		elif command -v pngcrush >/dev/null 2>&1; then \
 			pngcrush -rem all -reduce screenshot_$(1).png screenshots/screenshot_$(1).png; \
 			rm -f screenshot_$(1).png; \
 		else \
@@ -75,10 +80,10 @@ define capture_animation
 	$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 600 cargo run --example $(1) $(call pbr_flag,$(1)) 2>&1 || true
 	@if ls frames/screenshot_$(1)_frame_*.png 1>/dev/null 2>&1; then \
 		echo "Encoding frames to GIF..."; \
-		ffmpeg -y -framerate 30 -i frames/screenshot_$(1)_frame_%04d.png \
-			-vf "scale=$(ANIMATION_WIDTH):-2:flags=lanczos" \
-			-vcodec gif -loop 0 \
-			screenshots/screenshot_$(1).gif 2>/dev/null && \
+		ffmpeg -y -v error -framerate 30 -i frames/screenshot_$(1)_frame_%04d.png \
+			-vf "fps=$(ANIMATION_FPS),scale=$(ANIMATION_WIDTH):-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+			-loop 0 \
+			screenshots/screenshot_$(1).gif && \
 		echo "Saved screenshots/screenshot_$(1).gif" || \
 		echo "Warning: ffmpeg GIF encoding failed for $(1)"; \
 		rm -f frames/screenshot_$(1)_frame_*.png; \
@@ -105,6 +110,8 @@ screenshots:
 	@echo ""
 	$(call capture_screenshot,shapes)
 	@echo ""
+	$(call capture_screenshot,architecture)
+	@echo ""
 	$(call capture_screenshot,styles)
 	@echo ""
 	$(call capture_screenshot,mix_spaces)
@@ -127,9 +134,13 @@ screenshots:
 	@echo ""
 	$(call capture_animation,style_lerp)
 	@echo ""
+	$(call capture_animation,ramps_and_relief)
+	@echo ""
 	$(call capture_animation,animated_curves_3d)
 	@echo ""
 	$(call capture_animation,sdf_lerp)
+	@echo ""
+	$(call capture_animation,sdf_csg)
 	@echo ""
 	$(call capture_animation,spline_relax_and_twist)
 	@echo ""

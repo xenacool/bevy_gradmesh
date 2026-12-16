@@ -202,9 +202,18 @@ fn setup(mut commands: Commands, meshes: ResMut<Assets<Mesh>>) {
         })
         .collect();
     let origin = Vec3::new(0.0, 0.2, 0.0);
-    let helix_shape = Shape::polyline3d(helix, 0.1, false, 12, ShapeDetail::Medium);
+    let radii: Vec<f32> = (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            0.18 * (1.0 - 0.8 * t)
+        })
+        .collect();
+    let helix_mesh = bevy_gradmesh::polyline_gpu::PolylineConfig::new(helix, 0.1, false, 12)
+        .with_radii(radii)
+        .build_gpu_mesh();
+    let helix_shape = Shape::from_mesh(std::sync::Arc::new(helix_mesh), 0x4845_4C49_5801);
     add_gradient(&mut recorder, &helix_shape, origin, LILAC, BUTTER, Vec3::Y);
-    spawn_label(&mut commands, "3D Helix", Vec3::new(0.0, 4.5, 0.0));
+    spawn_label(&mut commands, "Tapered 3D Helix", Vec3::new(0.0, 4.5, 0.0));
 
     let _ = recorder.end();
     render_standalone_batches(&mut recorder, &mut commands, meshes, None);
