@@ -367,6 +367,11 @@ pub fn compute_analytic_tangents(mesh: &mut Mesh, scale: Vec3) {
         .collect();
     let count = normals.len();
 
+    let phys_normals: Vec<Vec3> = normals
+        .iter()
+        .map(|&n| (n / s).normalize_or(n))
+        .collect();
+
     let mut tan1 = vec![Vec3::ZERO; count];
     let mut tan2 = vec![Vec3::ZERO; count];
 
@@ -399,18 +404,26 @@ pub fn compute_analytic_tangents(mesh: &mut Mesh, scale: Vec3) {
             if !det.is_finite() || det.abs() <= 1e-10 {
                 return;
             }
-            let r = 1.0 / det;
-            let sdir = (e1 * d2.y - e2 * d1.y) * r;
-            let tdir = (e2 * d1.x - e1 * d2.x) * r;
-            if !sdir.is_finite() || !tdir.is_finite() {
+            let sign = det.signum();
+            let sdir = (e1 * d2.y - e2 * d1.y).normalize_or_zero() * sign;
+            let tdir = (e2 * d1.x - e1 * d2.x).normalize_or_zero() * sign;
+            if !sdir.is_finite() || !tdir.is_finite() || sdir == Vec3::ZERO {
                 return;
             }
-            // Convert scaled-space tangent directions back to local mesh space.
-            let sdir_local = sdir / s;
-            let tdir_local = tdir / s;
-            for idx in [i0, i1, i2] {
-                tan1[idx] += sdir_local;
-                tan2[idx] += tdir_local;
+            // Accumulate angle-weighted physical tangent-plane projections per vertex
+            // (matching MikkTSpace without requiring `bevy_mesh/mikktspace`).
+            let corners = [(i0, p0, p1, p2), (i1, p1, p2, p0), (i2, p2, p0, p1)];
+            for (idx, pc, pa, pb) in corners {
+                let n = phys_normals[idx];
+                let ea = pa - pc;
+                let eb = pb - pc;
+                let va = (ea - n * n.dot(ea)).normalize_or_zero();
+                let vb = (eb - n * n.dot(eb)).normalize_or_zero();
+                let angle = va.dot(vb).clamp(-1.0, 1.0).acos();
+                let sp = (sdir - n * n.dot(sdir)).normalize_or_zero() * angle;
+                let tp = (tdir - n * n.dot(tdir)).normalize_or_zero() * angle;
+                tan1[idx] += sp;
+                tan2[idx] += tp;
             }
         };
 
@@ -437,26 +450,32 @@ pub fn compute_analytic_tangents(mesh: &mut Mesh, scale: Vec3) {
 
     let mut tangents = Vec::with_capacity(count);
     for i in 0..count {
-        let n = normals[i];
+        let n_phys = phys_normals[i];
         let t_raw = tan1[i];
-        let ortho = t_raw - n * n.dot(t_raw);
-        let (t, w) = if ortho.is_finite() && ortho.length_squared() > 1e-10 {
-            let t = ortho.normalize();
+        let ortho = t_raw - n_phys * n_phys.dot(t_raw);
+        let (t_phys, w) = if ortho.is_finite() && ortho.length_squared() > 1e-10 {
+            let t_p = ortho.normalize();
             // Match Bevy's MikkTSpace / PBR convention where `B = world_tangent.w * cross(N, T)`
             // aligns with `-dP/dv` (OpenGL `+Y` up for Bevy's top-left UV origin).
-            let handed = if n.cross(t).dot(tan2[i]) < 0.0 {
+            let handed = if n_phys.cross(t_p).dot(tan2[i]) < 0.0 {
                 1.0_f32
             } else {
                 -1.0_f32
             };
-            (t, handed)
+            (t_p, handed)
         } else {
-            // Smooth analytic fallback perpendicular to `n` (handles spherical poles & missing UVs).
-            let ref_axis = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
-            let t = ref_axis.cross(n).normalize();
-            (t, 1.0_f32)
+            // Smooth analytic fallback perpendicular to `n_phys` (handles spherical poles & missing UVs).
+            let ref_axis = if n_phys.y.abs() < 0.9 {
+                Vec3::Y
+            } else {
+                Vec3::X
+            };
+            (ref_axis.cross(n_phys).normalize(), 1.0_f32)
         };
-        tangents.push([t.x, t.y, t.z, w]);
+        // Map physical tangent back to local space so GPU `S * t_local` recovers `t_phys`
+        // while preserving both local (`n_local · t_local = 0`) and world orthogonality.
+        let t_local = (t_phys / s).normalize_or(t_phys);
+        tangents.push([t_local.x, t_local.y, t_local.z, w]);
     }
 
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
@@ -924,6 +943,7 @@ mod tests {
             Vec3::ONE,
             Vec3::splat(0.50),
             Vec3::new(0.60, 0.14, 0.018),
+            Vec3::new(0.018, 0.72, 0.56),
             Vec3::new(2.40, 0.06, 0.018),
             Vec3::new(-0.60, 0.34, 0.018),
         ];
