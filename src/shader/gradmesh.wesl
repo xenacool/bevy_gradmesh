@@ -107,49 +107,55 @@ fn oklch_mix(c1: vec3<f32>, c2: vec3<f32>, t: f32) -> vec3<f32> {
     return oklab_to_linear(vec3<f32>(lightness, chroma * cos(hue), chroma * sin(hue)));
 }
 
-fn km_r_to_ks(r: f32) -> f32 {
-    let rc = clamp(r, 0.01, 0.999);
-    let d = 1.0 - rc;
+fn km_r_to_ks3(r: vec3<f32>) -> vec3<f32> {
+    let rc = clamp(r, vec3<f32>(0.01), vec3<f32>(0.999));
+    let d = vec3<f32>(1.0) - rc;
     return (d * d) / (2.0 * rc);
 }
 
-fn km_ks_to_r(ks: f32) -> f32 {
-    return clamp(1.0 + ks - sqrt(ks * ks + 2.0 * ks), 0.0, 1.0);
+fn km_ks_to_r3(ks: vec3<f32>) -> vec3<f32> {
+    return clamp(vec3<f32>(1.0) + ks - sqrt(ks * ks + 2.0 * ks), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn km_lift(c: vec3<f32>) -> array<f32, 6> {
+fn km_lift_lo(c: vec3<f32>) -> vec3<f32> {
     let r = clamp(c.x, 0.0, 1.0);
     let g = clamp(c.y, 0.0, 1.0);
     let b = clamp(c.z, 0.0, 1.0);
-    return array<f32, 6>(
+    return vec3<f32>(
         b,
         0.45 * g + 0.55 * b,
         0.05 * r + 0.80 * g + 0.15 * b,
+    );
+}
+
+fn km_lift_hi(c: vec3<f32>) -> vec3<f32> {
+    let r = clamp(c.x, 0.0, 1.0);
+    let g = clamp(c.y, 0.0, 1.0);
+    return vec3<f32>(
         0.50 * r + 0.50 * g,
         0.85 * r + 0.15 * g,
         r,
     );
 }
 
-fn km_integrate(s: array<f32, 6>) -> vec3<f32> {
+fn km_integrate(lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
-        0.20 * s[3] + 0.35 * s[4] + 0.45 * s[5],
-        0.30 * s[1] + 0.45 * s[2] + 0.25 * s[3],
-        0.65 * s[0] + 0.30 * s[1] + 0.05 * s[2],
+        0.20 * hi.x + 0.35 * hi.y + 0.45 * hi.z,
+        0.30 * lo.y + 0.45 * lo.z + 0.25 * hi.x,
+        0.65 * lo.x + 0.30 * lo.y + 0.05 * lo.z,
     );
 }
 
 fn kubelka_munk_mix(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
-    let sa = km_lift(a);
-    let sb = km_lift(b);
-    var sm: array<f32, 6>;
-    for (var i = 0; i < 6; i = i + 1) {
-        let ks = mix(km_r_to_ks(sa[i]), km_r_to_ks(sb[i]), t);
-        sm[i] = km_ks_to_r(ks);
-    }
-    let km = km_integrate(sm);
-    let err_a = a - km_integrate(sa);
-    let err_b = b - km_integrate(sb);
+    let sa_lo = km_lift_lo(a);
+    let sa_hi = km_lift_hi(a);
+    let sb_lo = km_lift_lo(b);
+    let sb_hi = km_lift_hi(b);
+    let sm_lo = km_ks_to_r3(mix(km_r_to_ks3(sa_lo), km_r_to_ks3(sb_lo), t));
+    let sm_hi = km_ks_to_r3(mix(km_r_to_ks3(sa_hi), km_r_to_ks3(sb_hi), t));
+    let km = km_integrate(sm_lo, sm_hi);
+    let err_a = a - km_integrate(sa_lo, sa_hi);
+    let err_b = b - km_integrate(sb_lo, sb_hi);
     return clamp(km + mix(err_a, err_b, t), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 

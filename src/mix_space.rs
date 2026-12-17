@@ -230,4 +230,66 @@ mod tests {
             "expected green dominant (G > R and G > B), got {mid:?}"
         );
     }
+
+    #[test]
+    fn kubelka_munk_vec3_split_matches_6band_reference() {
+        use bevy::math::Vec3;
+        let lift_lo = |c: [f32; 3]| {
+            let [r, g, b] = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
+            Vec3::new(b, 0.45 * g + 0.55 * b, 0.05 * r + 0.80 * g + 0.15 * b)
+        };
+        let lift_hi = |c: [f32; 3]| {
+            let [r, g] = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0)];
+            Vec3::new(0.50 * r + 0.50 * g, 0.85 * r + 0.15 * g, r)
+        };
+        let r_to_ks3 = |r: Vec3| {
+            let rc = r.clamp(Vec3::splat(0.01), Vec3::splat(0.999));
+            let d = Vec3::ONE - rc;
+            (d * d) / (2.0 * rc)
+        };
+        let ks_to_r3 = |ks: Vec3| {
+            let inner = ks * ks + 2.0 * ks;
+            (Vec3::ONE + ks - Vec3::new(inner.x.sqrt(), inner.y.sqrt(), inner.z.sqrt()))
+                .clamp(Vec3::ZERO, Vec3::ONE)
+        };
+        let integrate = |lo: Vec3, hi: Vec3| {
+            Vec3::new(
+                0.20 * hi.x + 0.35 * hi.y + 0.45 * hi.z,
+                0.30 * lo.y + 0.45 * lo.z + 0.25 * hi.x,
+                0.65 * lo.x + 0.30 * lo.y + 0.05 * lo.z,
+            )
+        };
+
+        let samples: &[[f32; 3]] = &[
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [0.12, 0.67, 0.89],
+            [0.95, 0.23, 0.41],
+        ];
+        for &a in samples {
+            for &b in samples {
+                for &t in &[0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                    let ref_rgb = kubelka_munk_mix(a, b, t);
+                    let (sa_lo, sa_hi) = (lift_lo(a), lift_hi(a));
+                    let (sb_lo, sb_hi) = (lift_lo(b), lift_hi(b));
+                    let sm_lo = ks_to_r3(r_to_ks3(sa_lo).lerp(r_to_ks3(sb_lo), t));
+                    let sm_hi = ks_to_r3(r_to_ks3(sa_hi).lerp(r_to_ks3(sb_hi), t));
+                    let km = integrate(sm_lo, sm_hi);
+                    let err_a = Vec3::from_array(a) - integrate(sa_lo, sa_hi);
+                    let err_b = Vec3::from_array(b) - integrate(sb_lo, sb_hi);
+                    let vec_rgb = (km + err_a.lerp(err_b, t)).clamp(Vec3::ZERO, Vec3::ONE);
+                    for i in 0..3 {
+                        assert!(
+                            (ref_rgb[i] - vec_rgb[i]).abs() <= 1e-6,
+                            "mismatch at a={a:?} b={b:?} t={t}: ref={ref_rgb:?} vec={vec_rgb:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
