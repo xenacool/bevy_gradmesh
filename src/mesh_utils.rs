@@ -3,9 +3,175 @@
 //! These helpers work on any Bevy [`Mesh`] (including meshes built by [`Shape::build`](crate::Shape::build))
 //! under both `--features pbr` and `--no-default-features`, without requiring `bevy_mesh/mikktspace`.
 
+use std::collections::BTreeMap;
+
 use bevy::math::{Vec2, Vec3};
-use bevy::mesh::{Indices, VertexAttributeValues};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::mesh::Mesh;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum BoxFace {
+    PosX,
+    NegX,
+    PosY,
+    NegY,
+    PosZ,
+    NegZ,
+}
+
+impl BoxFace {
+    fn from_normal(n: Vec3) -> Self {
+        let a = n.abs();
+        if a.z >= a.x && a.z >= a.y {
+            if n.z >= 0.0 { Self::PosZ } else { Self::NegZ }
+        } else if a.x >= a.y {
+            if n.x >= 0.0 { Self::PosX } else { Self::NegX }
+        } else if n.y >= 0.0 {
+            Self::PosY
+        } else {
+            Self::NegY
+        }
+    }
+
+    const fn axis_normal(self) -> Vec3 {
+        match self {
+            Self::PosX => Vec3::X,
+            Self::NegX => Vec3::NEG_X,
+            Self::PosY => Vec3::Y,
+            Self::NegY => Vec3::NEG_Y,
+            Self::PosZ => Vec3::Z,
+            Self::NegZ => Vec3::NEG_Z,
+        }
+    }
+
+    /// Projects physical position `p` onto this face plane with upright Bevy UVs
+    /// (`+Y` maps to `-V` on vertical faces so top-left image textures render right-side up).
+    fn project(self, p: Vec3, inv_tile: f32) -> [f32; 2] {
+        match self {
+            Self::PosZ => [p.x * inv_tile, -p.y * inv_tile],
+            Self::NegZ => [-p.x * inv_tile, -p.y * inv_tile],
+            Self::PosX => [-p.z * inv_tile, -p.y * inv_tile],
+            Self::NegX => [p.z * inv_tile, -p.y * inv_tile],
+            Self::PosY => [p.x * inv_tile, p.z * inv_tile],
+            Self::NegY => [p.x * inv_tile, -p.z * inv_tile],
+        }
+    }
+}
+
+struct IslandStats {
+    weighted_norm: Vec3,
+    total_area: f32,
+    tris: Vec<[usize; 3]>,
+}
+
+fn find_root(parents: &mut [usize], mut x: usize) -> usize {
+    while let Some(&p) = parents.get(x) {
+        if p == x {
+            return x;
+        }
+        if let Some(&gp) = parents.get(p)
+            && let Some(slot) = parents.get_mut(x)
+        {
+            *slot = gp;
+        }
+        x = p;
+    }
+    x
+}
+
+fn union_pair(parents: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (find_root(parents, a), find_root(parents, b));
+    if ra != rb
+        && let Some(slot) = parents.get_mut(rb)
+    {
+        *slot = ra;
+    }
+}
+
+fn extract_triangle_indices(mesh: &Mesh, vert_count: usize) -> Option<Vec<usize>> {
+    let raw: Vec<usize> = match mesh.indices() {
+        Some(Indices::U16(idx)) => idx.iter().map(|&i| usize::from(i)).collect(),
+        Some(Indices::U32(idx)) => idx
+            .iter()
+            .map(|&i| usize::try_from(i).ok())
+            .collect::<Option<Vec<_>>>()?,
+        None => (0..vert_count).collect(),
+    };
+    let tri_len = (raw.len() / 3) * 3;
+    if tri_len < 3 {
+        return None;
+    }
+    let valid: Vec<usize> = raw.into_iter().take(tri_len).collect();
+    (!valid.iter().any(|&i| i >= vert_count)).then_some(valid)
+}
+
+fn tri_phys_normal_area(tri: [usize; 3], phys_pos: &[Vec3], phys_norm: &[Vec3]) -> (Vec3, f32) {
+    let [i0, i1, i2] = tri;
+    let p0 = phys_pos.get(i0).copied().unwrap_or(Vec3::ZERO);
+    let p1 = phys_pos.get(i1).copied().unwrap_or(Vec3::ZERO);
+    let p2 = phys_pos.get(i2).copied().unwrap_or(Vec3::ZERO);
+    let avg_n = (phys_norm.get(i0).copied().unwrap_or(Vec3::Z)
+        + phys_norm.get(i1).copied().unwrap_or(Vec3::Z)
+        + phys_norm.get(i2).copied().unwrap_or(Vec3::Z))
+    .normalize_or(Vec3::Z);
+    let cross = (p1 - p0).cross(p2 - p0);
+    let area = 0.5 * cross.length();
+    let oriented = if cross.length_squared() > 1e-12 {
+        let dir = cross.normalize_or(avg_n);
+        if dir.dot(avg_n) < 0.0 { -dir } else { dir }
+    } else {
+        avg_n
+    };
+    (oriented, area)
+}
+
+fn collect_islands(
+    vert_count: usize,
+    phys_pos: &[Vec3],
+    phys_norm: &[Vec3],
+    indices: &[usize],
+) -> BTreeMap<usize, IslandStats> {
+    let mut parents: Vec<usize> = (0..vert_count).collect();
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        union_pair(&mut parents, i0, i1);
+        union_pair(&mut parents, i1, i2);
+    }
+    let mut islands: BTreeMap<usize, IslandStats> = BTreeMap::new();
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let t = [i0, i1, i2];
+        let root = find_root(&mut parents, i0);
+        let (dir, area) = tri_phys_normal_area(t, phys_pos, phys_norm);
+        let entry = islands.entry(root).or_insert_with(|| IslandStats {
+            weighted_norm: Vec3::ZERO,
+            total_area: 0.0,
+            tris: Vec::new(),
+        });
+        entry.weighted_norm += dir * area;
+        entry.total_area += area;
+        entry.tris.push(t);
+    }
+    islands
+}
+
+fn is_single_face_island(
+    stats: &IslandStats,
+    phys_pos: &[Vec3],
+    phys_norm: &[Vec3],
+) -> Option<BoxFace> {
+    if stats.total_area <= 0.0 || stats.weighted_norm.length() < 0.55 * stats.total_area {
+        return None;
+    }
+    let face = BoxFace::from_normal(stats.weighted_norm);
+    let axis = face.axis_normal();
+    let mut off_axis_area = 0.0_f32;
+    for &tri in &stats.tris {
+        let (dir, area) = tri_phys_normal_area(tri, phys_pos, phys_norm);
+        if dir.dot(axis) < 0.25 {
+            off_axis_area += area;
+        }
+    }
+    (off_axis_area <= 0.05 * stats.total_area).then_some(face)
+}
 
 /// Sanitizes a per-axis scale vector so every component is finite and strictly positive.
 fn sanitize_scale(scale: Vec3) -> Vec3 {
@@ -19,12 +185,18 @@ fn sanitize_scale(scale: Vec3) -> Vec3 {
     Vec3::new(clean(scale.x), clean(scale.y), clean(scale.z))
 }
 
-/// Replaces `Mesh::ATTRIBUTE_UV_0` with metric box-projected (triplanar) UVs.
+/// Replaces `Mesh::ATTRIBUTE_UV_0` with upright metric box-projected (triplanar) UVs.
 ///
 /// Each vertex position is scaled by `scale` (use [`Vec3::ONE`] for unscaled meshes, or
 /// the entity's `Transform::scale` when scaling a unit primitive non-uniformly) and
-/// projected onto the plane perpendicular to its dominant normal axis so that `1.0` UV
-/// unit equals `tile_size` physical units on every face.
+/// projected onto the plane perpendicular to its dominant face normal so that `1.0` UV
+/// unit equals `tile_size` physical units on every face and vertical textures stay upright
+/// (`+Y` maps to `-V` in Bevy's top-left UV origin).
+///
+/// On triangle meshes with normals, connected single-face islands (including beveled or
+/// rounded cuboid faces) project uniformly without splitting vertices or jumping planes
+/// along bevel corners, while welded multi-axis solids automatically split vertices
+/// shared across orthogonal faces (preserving `ATTRIBUTE_COLOR` when present).
 ///
 /// If `tile_size` is non-positive or non-finite it falls back to `1.0`. If the mesh has
 /// no `ATTRIBUTE_POSITION` (`Float32x3`) this is a no-op.
@@ -35,6 +207,7 @@ pub fn apply_box_projected_uvs(mesh: &mut Mesh, tile_size: f32, scale: Vec3) {
         1.0
     };
     let s = sanitize_scale(scale);
+    let inv_tile = 1.0 / tile;
 
     let Some(VertexAttributeValues::Float32x3(positions)) =
         mesh.attribute(Mesh::ATTRIBUTE_POSITION)
@@ -42,39 +215,124 @@ pub fn apply_box_projected_uvs(mesh: &mut Mesh, tile_size: f32, scale: Vec3) {
         return;
     };
     let positions = positions.clone();
+    if positions.is_empty() {
+        return;
+    }
 
     let normals: Option<Vec<[f32; 3]>> = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
-        Some(VertexAttributeValues::Float32x3(n)) => Some(n.clone()),
+        Some(VertexAttributeValues::Float32x3(n)) if n.len() == positions.len() => Some(n.clone()),
         _ => None,
     };
 
-    let inv_tile = 1.0 / tile;
-    let mut uvs = Vec::with_capacity(positions.len());
+    if mesh.primitive_topology() == PrimitiveTopology::TriangleList
+        && let Some(ref normals) = normals
+        && let Some(indices) = extract_triangle_indices(mesh, positions.len())
+    {
+        apply_island_box_projected_uvs(mesh, &positions, normals, &indices, s, inv_tile);
+        return;
+    }
 
+    let mut uvs = Vec::with_capacity(positions.len());
     for (i, pos) in positions.iter().enumerate() {
-        let wp = Vec3::new(pos[0] * s.x, pos[1] * s.y, pos[2] * s.z);
+        let wp = Vec3::from_array(*pos) * s;
         let raw_n = normals
             .as_ref()
             .and_then(|ns| ns.get(i))
             .map_or(Vec3::Y, |n| Vec3::from_array(*n));
-        let wn = Vec3::new(raw_n.x / s.x, raw_n.y / s.y, raw_n.z / s.z).normalize_or(Vec3::Y);
-        let an = wn.abs();
+        let wn = (raw_n / s).normalize_or(Vec3::Y);
+        uvs.push(BoxFace::from_normal(wn).project(wp, inv_tile));
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+}
 
-        let (u, v) = if an.x >= an.y && an.x >= an.z {
-            let u = if wn.x >= 0.0 { -wp.z } else { wp.z };
-            (u, wp.y)
-        } else if an.y >= an.x && an.y >= an.z {
-            let v = if wn.y >= 0.0 { wp.z } else { -wp.z };
-            (wp.x, v)
-        } else {
-            let u = if wn.z >= 0.0 { wp.x } else { -wp.x };
-            (u, wp.y)
-        };
+#[allow(clippy::cast_possible_truncation)]
+fn apply_island_box_projected_uvs(
+    mesh: &mut Mesh,
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    indices: &[usize],
+    s: Vec3,
+    inv_tile: f32,
+) {
+    let phys_pos: Vec<Vec3> = positions.iter().map(|&p| Vec3::from_array(p) * s).collect();
+    let phys_norm: Vec<Vec3> = normals
+        .iter()
+        .map(|&n| {
+            let v = Vec3::from_array(n);
+            (v / s).normalize_or(v)
+        })
+        .collect();
 
-        uvs.push([u * inv_tile, v * inv_tile]);
+    let islands = collect_islands(positions.len(), &phys_pos, &phys_norm, indices);
+    let uniform_faces: Vec<Option<BoxFace>> = islands
+        .values()
+        .map(|stats| is_single_face_island(stats, &phys_pos, &phys_norm))
+        .collect();
+
+    if uniform_faces.iter().all(Option::is_some) {
+        let mut uvs = vec![[0.0_f32; 2]; positions.len()];
+        let mut assigned = vec![false; positions.len()];
+        for (stats, face) in islands.values().zip(uniform_faces.iter().flatten()) {
+            for &tri in &stats.tris {
+                for vi in tri {
+                    if !assigned[vi] {
+                        uvs[vi] = face.project(phys_pos[vi], inv_tile);
+                        assigned[vi] = true;
+                    }
+                }
+            }
+        }
+        for vi in 0..positions.len() {
+            if !assigned[vi] {
+                uvs[vi] = BoxFace::from_normal(phys_norm[vi]).project(phys_pos[vi], inv_tile);
+            }
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        return;
     }
 
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    let colors: Option<Vec<[f32; 4]>> = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(c)) if c.len() == positions.len() => Some(c.clone()),
+        _ => None,
+    };
+
+    let mut out_pos = Vec::with_capacity(positions.len());
+    let mut out_norm = Vec::with_capacity(normals.len());
+    let mut out_uvs = Vec::with_capacity(positions.len());
+    let mut out_colors = colors.as_ref().map(|_| Vec::with_capacity(positions.len()));
+    let mut out_idx = Vec::with_capacity(indices.len());
+    let mut remap: BTreeMap<(usize, BoxFace), u32> = BTreeMap::new();
+
+    for (stats, uniform_face) in islands.values().zip(uniform_faces.iter()) {
+        for &tri in &stats.tris {
+            let face = uniform_face.unwrap_or_else(|| {
+                let (dir, _) = tri_phys_normal_area(tri, &phys_pos, &phys_norm);
+                BoxFace::from_normal(dir)
+            });
+            for vi in tri {
+                let mapped = *remap.entry((vi, face)).or_insert_with(|| {
+                    let next_id = out_pos.len() as u32;
+                    out_pos.push(positions[vi]);
+                    out_norm.push(normals[vi]);
+                    out_uvs.push(face.project(phys_pos[vi], inv_tile));
+                    if let (Some(src), Some(dst)) = (&colors, &mut out_colors) {
+                        dst.push(src[vi]);
+                    }
+                    next_id
+                });
+                out_idx.push(mapped);
+            }
+        }
+    }
+
+    mesh.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_norm);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uvs);
+    if let Some(cs) = out_colors {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cs);
+    }
+    mesh.insert_indices(Indices::U32(out_idx));
 }
 
 /// Computes finite, unit-length orthonormal tangents (`Mesh::ATTRIBUTE_TANGENT`, `[f32; 4]`)
@@ -184,10 +442,12 @@ pub fn compute_analytic_tangents(mesh: &mut Mesh, scale: Vec3) {
         let ortho = t_raw - n * n.dot(t_raw);
         let (t, w) = if ortho.is_finite() && ortho.length_squared() > 1e-10 {
             let t = ortho.normalize();
+            // Match Bevy's MikkTSpace / PBR convention where `B = world_tangent.w * cross(N, T)`
+            // aligns with `-dP/dv` (OpenGL `+Y` up for Bevy's top-left UV origin).
             let handed = if n.cross(t).dot(tan2[i]) < 0.0 {
-                -1.0_f32
-            } else {
                 1.0_f32
+            } else {
+                -1.0_f32
             };
             (t, handed)
         } else {
@@ -211,8 +471,7 @@ pub fn subdivide_mesh(mesh: &mut Mesh, max_edge_len: f32, max_triangles: usize) 
     if !max_edge_len.is_finite() || max_edge_len <= 1e-6 || max_triangles == 0 {
         return;
     }
-    let Some(VertexAttributeValues::Float32x3(pos_raw)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    let Some(VertexAttributeValues::Float32x3(pos_raw)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
         return;
     };
@@ -281,7 +540,9 @@ pub fn subdivide_mesh(mesh: &mut Mesh, max_edge_len: f32, max_triangles: usize) 
             let m = positions.len() as u32;
             positions.push(positions[a as usize].lerp(positions[b as usize], 0.5));
             if let Some(ref mut ns) = normals {
-                let n = ns[a as usize].lerp(ns[b as usize], 0.5).normalize_or(ns[a as usize]);
+                let n = ns[a as usize]
+                    .lerp(ns[b as usize], 0.5)
+                    .normalize_or(ns[a as usize]);
                 ns.push(n);
             }
             if let Some(ref mut us) = uvs {
@@ -361,8 +622,8 @@ mod tests {
                 let dp = (Vec3::from_array(positions[base + b])
                     - Vec3::from_array(positions[base + a]))
                 .length();
-                let duv = (Vec2::from_array(uvs[base + b]) - Vec2::from_array(uvs[base + a]))
-                    .length();
+                let duv =
+                    (Vec2::from_array(uvs[base + b]) - Vec2::from_array(uvs[base + a])).length();
                 let density = duv / dp;
                 assert!(
                     (density - 1.0 / tile_size).abs() < 1e-4,
@@ -397,8 +658,8 @@ mod tests {
                     - Vec3::from_array(positions[base + a]))
                     * scale)
                     .length();
-                let duv = (Vec2::from_array(uvs[base + b]) - Vec2::from_array(uvs[base + a]))
-                    .length();
+                let duv =
+                    (Vec2::from_array(uvs[base + b]) - Vec2::from_array(uvs[base + a])).length();
                 let density = duv / dp;
                 assert!(
                     (density - 1.0 / tile_size).abs() < 1e-4,
@@ -495,8 +756,7 @@ mod tests {
         else {
             panic!("expected positions");
         };
-        let VertexAttributeValues::Float32x3(nrm) =
-            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        let VertexAttributeValues::Float32x3(nrm) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
         else {
             panic!("expected normals");
         };
@@ -514,6 +774,272 @@ mod tests {
         for n in nrm {
             let len = Vec3::from_array(*n).length();
             assert!((len - 1.0).abs() < 1e-4, "non-unit normal {len}");
+        }
+    }
+
+    fn build_welded_8_vertex_cube() -> Mesh {
+        let pos = vec![
+            [-0.5, -0.5, -0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, 0.5, -0.5],
+            [-0.5, 0.5, -0.5],
+            [-0.5, -0.5, 0.5],
+            [0.5, -0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+        ];
+        let norm: Vec<[f32; 3]> = pos
+            .iter()
+            .map(|&p| Vec3::from_array(p).normalize().to_array())
+            .collect();
+        let colors: Vec<[f32; 4]> = (0_u8..8)
+            .map(|i| [f32::from(i) / 8.0, 0.5, 1.0 - f32::from(i) / 8.0, 1.0])
+            .collect();
+        let idx: Vec<u32> = vec![
+            4, 5, 6, 4, 6, 7, // +Z
+            1, 0, 3, 1, 3, 2, // -Z
+            5, 1, 2, 5, 2, 6, // +X
+            0, 4, 7, 0, 7, 3, // -X
+            7, 6, 2, 7, 2, 3, // +Y
+            0, 1, 5, 0, 5, 4, // -Y
+        ];
+        let mut m = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, norm);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        m.insert_indices(Indices::U32(idx));
+        m
+    }
+
+    fn assert_upright_metric_density(mesh: &Mesh, scale: Vec3, tile_size: f32) {
+        let abs_scale = scale.abs();
+        let inv_tile = 1.0 / tile_size;
+        let expected_area_ratio = inv_tile * inv_tile;
+        let VertexAttributeValues::Float32x3(pos) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("expected positions");
+        };
+        let VertexAttributeValues::Float32x2(uv) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+        else {
+            panic!("expected UVs");
+        };
+        let idx: Vec<usize> = match mesh.indices().unwrap() {
+            Indices::U16(v) => v.iter().map(|&i| usize::from(i)).collect(),
+            Indices::U32(v) => v.iter().map(|&i| i as usize).collect(),
+        };
+        let mut flat_checked = 0_usize;
+        for &[i0, i1, i2] in idx.as_chunks::<3>().0 {
+            let pa = Vec3::from_array(pos[i0]) * abs_scale;
+            let pb = Vec3::from_array(pos[i1]) * abs_scale;
+            let pc = Vec3::from_array(pos[i2]) * abs_scale;
+            let cross = (pb - pa).cross(pc - pa);
+            let phys_area = 0.5 * cross.length();
+            if phys_area < 1e-8 {
+                continue;
+            }
+            let face_n = cross.normalize();
+            if face_n.abs().max_element() < 0.999 {
+                continue;
+            }
+            flat_checked += 1;
+            let ua = Vec2::from_array(uv[i0]);
+            let ub = Vec2::from_array(uv[i1]);
+            let uc = Vec2::from_array(uv[i2]);
+            let uv_area = 0.5 * (ub - ua).perp_dot(uc - ua).abs();
+            assert!(
+                (uv_area / phys_area - expected_area_ratio).abs() <= expected_area_ratio * 2e-3,
+                "area ratio mismatch: got {}, expected {expected_area_ratio}",
+                uv_area / phys_area
+            );
+            for (p0, p1, u0, u1) in [(pa, pb, ua, ub), (pb, pc, ub, uc), (pc, pa, uc, ua)] {
+                let (dp, du) = (p1 - p0, u1 - u0);
+                if dp.length() > 1e-5 {
+                    assert!(
+                        (du.length() / dp.length() - inv_tile).abs() <= inv_tile * 2e-3,
+                        "edge density mismatch"
+                    );
+                }
+                if face_n.y.abs() < 0.1 && dp.y > 0.01 {
+                    assert!(
+                        du.y < 0.0,
+                        "vertical face texture must be upright (+Y -> -V)"
+                    );
+                }
+            }
+        }
+        assert!(flat_checked >= 12, "must verify all 6 box faces");
+    }
+
+    #[test]
+    fn box_projected_uvs_are_upright_keep_beveled_islands_unsplit_and_split_welded_cubes() {
+        let mut uniform_rounded = Shape::cuboid(Vec3::ONE, 0.04, ShapeDetail::Medium).build();
+        let rounded_verts = uniform_rounded.count_vertices();
+        apply_box_projected_uvs(&mut uniform_rounded, 0.40, Vec3::splat(0.40));
+        assert_eq!(
+            uniform_rounded.count_vertices(),
+            rounded_verts,
+            "uniformly scaled rounded cuboid face islands must stay unsplit"
+        );
+        assert_upright_metric_density(&uniform_rounded, Vec3::splat(0.40), 0.40);
+
+        let panel_size = Vec3::new(0.60, 0.14, 0.018);
+        let mut chamfered =
+            Shape::chamfered_cuboid(panel_size, 0.0015, ShapeDetail::Minimal).build();
+        let chamfer_verts = chamfered.count_vertices();
+        apply_box_projected_uvs(&mut chamfered, 0.35, Vec3::ONE);
+        assert_eq!(
+            chamfered.count_vertices(),
+            chamfer_verts,
+            "isotropic chamfered cuboid face islands must stay unsplit"
+        );
+        assert_upright_metric_density(&chamfered, Vec3::ONE, 0.35);
+
+        let mut squashed_rounded = Shape::cuboid(Vec3::ONE, 0.04, ShapeDetail::Medium).build();
+        apply_box_projected_uvs(&mut squashed_rounded, 0.35, panel_size);
+        assert_upright_metric_density(&squashed_rounded, panel_size, 0.35);
+
+        let mut welded = build_welded_8_vertex_cube();
+        let welded_scale = Vec3::new(0.80, 0.20, 0.04);
+        apply_box_projected_uvs(&mut welded, 0.40, welded_scale);
+        assert!(
+            welded.count_vertices() >= 24,
+            "welded multi-axis solid must split shared vertices across orthogonal faces"
+        );
+        let VertexAttributeValues::Float32x4(colors) =
+            welded.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+        else {
+            panic!("ATTRIBUTE_COLOR must be preserved across splits");
+        };
+        assert_eq!(colors.len(), welded.count_vertices());
+        assert_upright_metric_density(&welded, welded_scale, 0.40);
+    }
+
+    #[test]
+    fn analytic_tangents_match_bevy_mikktspace_direction_and_handedness() {
+        let scales = [
+            Vec3::ONE,
+            Vec3::splat(0.50),
+            Vec3::new(0.60, 0.14, 0.018),
+            Vec3::new(2.40, 0.06, 0.018),
+            Vec3::new(-0.60, 0.34, 0.018),
+        ];
+
+        for scale in scales {
+            let abs_scale = scale.abs();
+            for mut mesh in [
+                Shape::cuboid(Vec3::ONE, 0.0, ShapeDetail::Minimal).build(),
+                Shape::cuboid(Vec3::ONE, 0.04, ShapeDetail::Medium).build(),
+                Shape::chamfered_cuboid(abs_scale, 0.0015, ShapeDetail::Minimal).build(),
+            ] {
+                let effective_scale = if mesh.count_vertices() == 96 {
+                    Vec3::ONE
+                } else {
+                    scale
+                };
+                let eff_abs = effective_scale.abs();
+                apply_box_projected_uvs(&mut mesh, 0.40, effective_scale);
+                compute_analytic_tangents(&mut mesh, effective_scale);
+
+                let VertexAttributeValues::Float32x3(pos) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+                else {
+                    panic!("expected pos");
+                };
+                let VertexAttributeValues::Float32x3(norm) =
+                    mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+                else {
+                    panic!("expected norm");
+                };
+                let VertexAttributeValues::Float32x2(uv) =
+                    mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+                else {
+                    panic!("expected uv");
+                };
+                let VertexAttributeValues::Float32x4(analytic) =
+                    mesh.attribute(Mesh::ATTRIBUTE_TANGENT).unwrap()
+                else {
+                    panic!("expected analytic tangents");
+                };
+
+                let phys_pos: Vec<[f32; 3]> = pos
+                    .iter()
+                    .map(|&p| (Vec3::from_array(p) * eff_abs).to_array())
+                    .collect();
+                let phys_norm: Vec<[f32; 3]> = norm
+                    .iter()
+                    .map(|&n| {
+                        let v = Vec3::from_array(n);
+                        (v / eff_abs).normalize_or(v).to_array()
+                    })
+                    .collect();
+                let mut reference = Mesh::new(
+                    PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::default(),
+                );
+                reference.insert_attribute(Mesh::ATTRIBUTE_POSITION, phys_pos);
+                reference.insert_attribute(Mesh::ATTRIBUTE_NORMAL, phys_norm);
+                reference.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv.clone());
+                if let Some(indices) = mesh.indices() {
+                    reference.insert_indices(indices.clone());
+                }
+                reference.generate_tangents().unwrap();
+                let VertexAttributeValues::Float32x4(ref_t) =
+                    reference.attribute(Mesh::ATTRIBUTE_TANGENT).unwrap()
+                else {
+                    panic!("expected mikktspace tangents");
+                };
+
+                assert_eq!(analytic.len(), ref_t.len());
+                for i in 0..analytic.len() {
+                    let n_w = (Vec3::from_array(norm[i]) / effective_scale).normalize();
+                    let t_w = (Vec3::new(analytic[i][0], analytic[i][1], analytic[i][2]) * eff_abs)
+                        .normalize();
+                    assert!(n_w.dot(t_w).abs() < 1e-3, "non-orthogonal world TBN");
+                    let r_w = Vec3::new(ref_t[i][0], ref_t[i][1], ref_t[i][2]);
+                    if !r_w.is_finite() || r_w.length_squared() < 0.25 {
+                        continue;
+                    }
+                    assert!(
+                        t_w.dot(r_w.normalize()) > 0.98,
+                        "tangent drift at v={i} scale={effective_scale:?}"
+                    );
+                    assert!(
+                        (analytic[i][3] - ref_t[i][3]).abs() < 1e-4,
+                        "handedness mismatch at v={i} scale={effective_scale:?}: analytic={} ref={}",
+                        analytic[i][3],
+                        ref_t[i][3]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn box_projected_uvs_and_tangents_handle_degenerate_inputs_safely() {
+        for bad_scale in [
+            Vec3::ZERO,
+            Vec3::new(f32::NAN, f32::INFINITY, -1e-9),
+            Vec3::splat(1e-7),
+        ] {
+            let mut mesh = Shape::cuboid(Vec3::ONE, 0.0, ShapeDetail::Minimal).build();
+            apply_box_projected_uvs(&mut mesh, 0.0, bad_scale);
+            compute_analytic_tangents(&mut mesh, bad_scale);
+            let VertexAttributeValues::Float32x2(uv) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+            else {
+                panic!("expected uv");
+            };
+            let VertexAttributeValues::Float32x4(tan) =
+                mesh.attribute(Mesh::ATTRIBUTE_TANGENT).unwrap()
+            else {
+                panic!("expected tan");
+            };
+            assert!(uv.iter().all(|u| u[0].is_finite() && u[1].is_finite()));
+            assert!(tan.iter().all(|t| t.iter().all(|c| c.is_finite())));
         }
     }
 }

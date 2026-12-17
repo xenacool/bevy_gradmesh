@@ -392,7 +392,7 @@ fn textured_slab() -> Mesh {
     mesh
 }
 ```
-`apply_box_projected_uvs` replaces `ATTRIBUTE_UV_0` with triplanar UVs at uniform physical texel density (`1.0` UV unit per `tile_size`, with optional non-uniform `scale`). `compute_analytic_tangents` populates finite, unit-length orthonormal `ATTRIBUTE_TANGENT` vectors (with smooth fallbacks at spherical poles) without requiring `bevy_mesh/mikktspace`.
+`apply_box_projected_uvs` replaces `ATTRIBUTE_UV_0` with upright triplanar UVs (`+Y` maps to `-V` for Bevy's top-left UV origin) at uniform physical texel density (`1.0` UV unit per `tile_size`, with optional non-uniform `scale`), keeping beveled single-face islands unsplit while splitting shared corners on welded multi-axis solids. `compute_analytic_tangents` populates finite, unit-length orthonormal `ATTRIBUTE_TANGENT` vectors matching Bevy's MikkTSpace / PBR handedness (with smooth fallbacks at spherical poles) without requiring `bevy_mesh/mikktspace`.
 
 Use `subdivide_mesh(&mut mesh, max_edge_len, max_triangles)` (or `Shape::build_subdivided`) to subdivide large flat faces before vertex displacement or deformation. For variable-width 2D strokes with miter clamping and arc-length UVs, use `Shape::ribbon_2d` (and `PolylineConfig::with_radii` for 3D tapered tubes). On `SdfMaterial2d`, use `with_border(width, color)` for single-pass fill + border, `segment` / `quadratic_bezier` for analytic strokes, and `csg` for smooth-boolean compositions.
 
