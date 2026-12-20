@@ -62,7 +62,61 @@ use std::ops::{Add, Mul, Range, Sub};
 use bevy::ecs::prelude::Resource;
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 
-use crate::shape::SweepFrame;
+/// A frame along a swept path: `right` and `up` are the directions the profile's
+/// `x` and `y` run along at `position`; `scale` stretches the profile across (`x`)
+/// and upwards (`y`).
+///
+/// `right x up` should point along the path. The sweep re-squares the frame
+/// against the direction of the path at the joint: a left-handed frame keeps
+/// its `up` and gets its `right` flipped, so the surface never turns inside out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SweepFrame {
+    /// Where the cross-section sits.
+    pub position: Vec3,
+    /// Direction of the profile's `x` axis.
+    pub right: Vec3,
+    /// Direction of the profile's `y` axis.
+    pub up: Vec3,
+    /// Profile scale across (`x`) and upwards (`y`).
+    pub scale: Vec2,
+}
+
+impl SweepFrame {
+    /// A frame with unit scale.
+    pub fn new(position: Vec3, right: Vec3, up: Vec3) -> Self {
+        Self {
+            position,
+            right,
+            up,
+            scale: Vec2::ONE,
+        }
+    }
+
+    /// Sets the profile scale of the frame.
+    #[must_use]
+    pub fn with_scale(mut self, scale: Vec2) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    pub(crate) fn identity_bits(&self) -> [u32; 11] {
+        let f = |v: f32| v.to_bits();
+        [
+            f(self.position.x),
+            f(self.position.y),
+            f(self.position.z),
+            f(self.right.x),
+            f(self.right.y),
+            f(self.right.z),
+            f(self.up.x),
+            f(self.up.y),
+            f(self.up.z),
+            f(self.scale.x),
+            f(self.scale.y),
+        ]
+    }
+}
 
 /// Samples used per segment when measuring turn radius.
 const STRESS_SAMPLES: usize = 32;

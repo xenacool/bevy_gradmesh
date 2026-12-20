@@ -420,15 +420,15 @@ pub use pbr_material::*;
 mod pbr_material {
     use super::*;
     use bevy::asset::AssetPath;
-    use bevy::color::Color;
+    use bevy::color::{Color, LinearRgba};
     use bevy::mesh::MeshVertexBufferLayoutRef;
     use bevy::pbr::{
         ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
         StandardMaterial,
     };
+    use bevy::prelude::AlphaMode;
     use bevy::render::render_resource::{RenderPipelineDescriptor, SpecializedMeshPipelineError};
     use bevy::shader::ShaderRef;
-    use crate::style::{BlendMode, Dash, DashType, ShapeType, Style};
 
     fn gradmesh_shader_ref() -> ShaderRef {
         ShaderRef::Path(
@@ -490,25 +490,59 @@ mod pbr_material {
         material
     }
 
+    fn material_from_preset(
+        base_color: Color,
+        alpha_mode: AlphaMode,
+        perceptual_roughness: f32,
+        emissive: LinearRgba,
+        uniforms: GradMeshUniformBuffer,
+    ) -> GradMeshMaterial {
+        ExtendedMaterial {
+            base: StandardMaterial {
+                base_color,
+                alpha_mode,
+                perceptual_roughness,
+                emissive,
+                cull_mode: None,
+                ..StandardMaterial::default()
+            },
+            extension: GradMeshExtension { uniforms },
+        }
+    }
+
     /// Creates a flat opaque GradMeshMaterial with a single color.
     pub fn opaque(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b)).build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::opaque(r, g, b),
+        )
     }
 
     /// Creates a transparent GradMeshMaterial with alpha.
     pub fn transparent(r: f32, g: f32, b: f32, alpha: f32) -> GradMeshMaterial {
-        Style::transparent(Color::srgba(r, g, b, alpha)).build()
+        material_from_preset(
+            Color::srgba(r, g, b, alpha),
+            AlphaMode::Blend,
+            0.7,
+            LinearRgba::BLACK,
+            presets::transparent(r, g, b, alpha),
+        )
     }
 
     /// Creates an additive (emissive) GradMeshMaterial.
     pub fn additive(r: f32, g: f32, b: f32) -> GradMeshMaterial {
         // Values around 2-3 stay coloured under the default tone mapper; much
         // higher values saturate to pure white.
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::Additive)
-            .with_perceptual_roughness(0.3)
-            .with_emissive(bevy::color::LinearRgba::rgb(r, g, b) * 2.5)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.3,
+            LinearRgba::rgb(r, g, b) * 2.5,
+            presets::additive(r, g, b),
+        )
     }
 
     /// Creates a dual-directional gradient GradMeshMaterial.
@@ -521,97 +555,142 @@ mod pbr_material {
         light: [f32; 3],
         direction: [f32; 3],
     ) -> GradMeshMaterial {
-        Style::dual_directional(
+        let dir = Vec3::from_array(direction).normalize_or_zero();
+        material_from_preset(
             Color::srgb(dark[0], dark[1], dark[2]),
-            Color::srgb(light[0], light[1], light[2]),
-            Vec3::new(direction[0], direction[1], direction[2]),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::dual_directional(dark, light, [dir.x, dir.y, dir.z]),
         )
-        .build()
     }
 
     /// Creates a dual-radial gradient GradMeshMaterial (inner/outer color blend).
     pub fn dual_radial(inner: [f32; 3], outer: [f32; 3]) -> GradMeshMaterial {
-        Style::dual_radial(
+        material_from_preset(
             Color::srgb(inner[0], inner[1], inner[2]),
-            Color::srgb(outer[0], outer[1], outer[2]),
+            AlphaMode::Opaque,
+            0.3,
+            LinearRgba::BLACK,
+            presets::dual_radial(inner, outer),
         )
-        .with_perceptual_roughness(0.3)
-        .build()
     }
 
     /// Creates a dual-radial gradient GradMeshMaterial with alpha on both colours.
     ///
     /// `inner` and `outer` are `[r, g, b, a]`; the material alpha-blends.
     pub fn dual_radial_alpha(inner: [f32; 4], outer: [f32; 4]) -> GradMeshMaterial {
-        Style::dual_radial(
+        let alpha_mode = if inner[3] < 1.0 || outer[3] < 1.0 {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        };
+        material_from_preset(
             Color::srgba(inner[0], inner[1], inner[2], inner[3]),
-            Color::srgba(outer[0], outer[1], outer[2], outer[3]),
+            alpha_mode,
+            0.3,
+            LinearRgba::BLACK,
+            presets::dual_radial_alpha(inner, outer),
         )
-        .with_perceptual_roughness(0.3)
-        .build()
     }
 
     /// Creates a multiplicative blend GradMeshMaterial (darkens the result).
     pub fn multiplicative(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::Multiplicative)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::multiplicative(r, g, b),
+        )
     }
 
     /// Creates a screen blend GradMeshMaterial (lightens the result).
     pub fn screen(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::Screen)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::screen(r, g, b),
+        )
     }
 
     /// Creates a dither blend GradMeshMaterial (alpha-to-coverage via Bayer matrix).
     pub fn dither(r: f32, g: f32, b: f32, alpha: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgba(r, g, b, alpha))
-            .with_blend_mode(BlendMode::Dither)
-            .build()
+        material_from_preset(
+            Color::srgba(r, g, b, alpha),
+            AlphaMode::Blend,
+            0.7,
+            LinearRgba::BLACK,
+            presets::dither(r, g, b, alpha),
+        )
     }
 
     /// Creates a subtractive blend GradMeshMaterial (subtracts color from background).
     pub fn subtractive(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::Subtractive)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::subtractive(r, g, b),
+        )
     }
 
     /// Creates a lighten blend GradMeshMaterial (takes maximum of source and destination).
     pub fn lighten(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::Lighten)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::lighten(r, g, b),
+        )
     }
 
     /// Creates a color dodge blend GradMeshMaterial (brightens destination by source).
     pub fn color_dodge(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::ColorDodge)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::color_dodge(r, g, b),
+        )
     }
 
     /// Creates a linear burn blend GradMeshMaterial (darkens destination by source).
     pub fn linear_burn(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::LinearBurn)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::linear_burn(r, g, b),
+        )
     }
 
     /// Creates a color burn blend GradMeshMaterial (deepens destination by source).
     pub fn color_burn(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::ColorBurn)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::color_burn(r, g, b),
+        )
     }
 
     /// Creates a darken blend GradMeshMaterial (takes minimum of source and destination).
     pub fn darken(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-        Style::opaque(Color::srgb(r, g, b))
-            .with_blend_mode(BlendMode::Darken)
-            .build()
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            presets::darken(r, g, b),
+        )
     }
 
     /// Creates a GradMeshMaterial with dash pattern.
@@ -631,26 +710,28 @@ mod pbr_material {
         modifier: f32,
         shape_type: u32,
     ) -> GradMeshMaterial {
-        let dash_style = match dash_type {
-            1 => DashType::Chevron,
-            2 => DashType::Rounded,
-            _ => DashType::Normal,
-        };
-        let shape = match shape_type {
-            1 => ShapeType::Disc,
-            2 => ShapeType::Rectangle,
-            _ => ShapeType::Generic,
-        };
-        Style::opaque(Color::srgb(r, g, b))
-            .with_dash(Dash {
-                count: dash_count,
+        let uniforms = if dash_count > 0 {
+            presets::dashed(
+                r,
+                g,
+                b,
+                dash_count,
                 spacing,
                 offset,
-                style: dash_style,
+                dash_type,
                 modifier,
-            })
-            .with_shape_type(shape)
-            .build()
+                shape_type,
+            )
+        } else {
+            presets::opaque(r, g, b)
+        };
+        material_from_preset(
+            Color::srgb(r, g, b),
+            AlphaMode::Opaque,
+            0.7,
+            LinearRgba::BLACK,
+            uniforms,
+        )
     }
 
     /// Creates a `StandardMaterial` from a `GradMeshUniform` descriptor (fallback for non-shader use).

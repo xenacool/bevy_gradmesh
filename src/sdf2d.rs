@@ -476,7 +476,7 @@ impl SdfMaterial2d {
     /// material's [`MixSpace`] along the active gradient mode (defaults to linear if single-color).
     #[must_use]
     pub fn with_color_ramp(mut self, stops: &[(f32, Color)]) -> Self {
-        let ramp = crate::style::ColorRamp::from_stops(stops);
+        let ramp = crate::mix_space::ColorRamp::from_stops(stops);
         for i in 0..4 {
             self.uniform.ramp_colors[i] = srgb_vec4(ramp.colors[i]);
         }

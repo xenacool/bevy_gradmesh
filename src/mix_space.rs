@@ -132,6 +132,71 @@ fn kubelka_munk_mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     out
 }
 
+/// Most stops a [`Style::directional_ramp`](crate::Style::directional_ramp) or
+/// [`Style::radial_ramp`](crate::Style::radial_ramp) can hold.
+pub const MAX_RAMP_STOPS: usize = 4;
+
+/// Multi-stop color ramp for directional or radial gradients.
+///
+/// Unused slots repeat the last stop's color and position so shaders evaluate
+/// the ramp with zero extra uniform fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorRamp {
+    /// Stop colors, sorted by ascending position.
+    pub colors: [Color; MAX_RAMP_STOPS],
+    /// Normalized stop positions in `[0.0, 1.0]`, ascending.
+    pub positions: [f32; MAX_RAMP_STOPS],
+    /// Number of real stops (`1..=MAX_RAMP_STOPS`).
+    pub count: usize,
+}
+
+impl ColorRamp {
+    /// Builds a sorted, padded `ColorRamp` from `(position, color)` pairs.
+    #[must_use]
+    pub fn from_stops(stops: &[(f32, Color)]) -> Self {
+        let mut sorted: Vec<(f32, Color)> = stops
+            .iter()
+            .map(|&(p, c)| (if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }, c))
+            .collect();
+        if sorted.is_empty() {
+            sorted.push((0.0, Color::WHITE));
+        }
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sorted.truncate(MAX_RAMP_STOPS);
+        let count = sorted.len();
+        let last = *sorted.last().unwrap();
+        let mut colors = [last.1; MAX_RAMP_STOPS];
+        let mut positions = [last.0; MAX_RAMP_STOPS];
+        for (i, &(p, c)) in sorted.iter().enumerate() {
+            colors[i] = c;
+            positions[i] = p;
+        }
+        Self {
+            colors,
+            positions,
+            count,
+        }
+    }
+
+    /// Evaluates the ramp at `t` in `space`.
+    #[must_use]
+    pub fn sample(&self, t: f32, space: MixSpace) -> Color {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        if t <= self.positions[0] {
+            return self.colors[0];
+        }
+        for i in 0..(MAX_RAMP_STOPS - 1) {
+            let p0 = self.positions[i];
+            let p1 = self.positions[i + 1];
+            if t <= p1 {
+                let u = ((t - p0) / (p1 - p0).max(1e-5)).clamp(0.0, 1.0);
+                return space.mix(self.colors[i], self.colors[i + 1], u);
+            }
+        }
+        self.colors[MAX_RAMP_STOPS - 1]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
