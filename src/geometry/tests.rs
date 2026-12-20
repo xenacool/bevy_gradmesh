@@ -627,3 +627,281 @@ mod proptest_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod manifold_tests {
+    use super::super::extrude::{polygon_mesh, read_f32x3};
+    use super::super::triangulate::signed_area;
+    use bevy::math::{DVec3, Vec2};
+    use bevy::mesh::{Indices, Mesh};
+    use proptest::prelude::*;
+    use std::collections::{HashMap, HashSet};
+    use std::f32::consts::TAU;
+
+    fn rect_cw(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Vec2> {
+        vec![
+            Vec2::new(x0, y0),
+            Vec2::new(x0, y1),
+            Vec2::new(x1, y1),
+            Vec2::new(x1, y0),
+        ]
+    }
+
+    fn regular_ngon_cw(center: Vec2, radius: f32, sides: usize, phase: f32) -> Vec<Vec2> {
+        (0..sides)
+            .map(|i| {
+                let a = phase - (i as f32 / sides as f32) * TAU;
+                center + Vec2::new(a.cos(), a.sin()) * radius
+            })
+            .collect()
+    }
+
+    /// Asserts that `mesh` is a closed, outward-wound 2-manifold with:
+    /// - every welded directed half-edge having count 1 and opposite twin count 1
+    /// - every triangle having strictly positive area
+    /// - signed volume matching `expected_volume`
+    /// - welded Euler characteristic `V - E + F = 2 * (1 - expected_genus)`
+    fn assert_watertight_manifold(mesh: &Mesh, expected_volume: f64, expected_genus: usize) {
+        let positions = read_f32x3(mesh, Mesh::ATTRIBUTE_POSITION).expect("mesh has positions");
+        let indices: Vec<usize> = match mesh.indices().expect("mesh has indices") {
+            Indices::U32(v) => v.iter().map(|&i| i as usize).collect(),
+            Indices::U16(v) => v.iter().map(|&i| i as usize).collect(),
+        };
+        assert!(!indices.is_empty() && indices.len() % 3 == 0, "empty or non-triangle index buffer");
+
+        let quant = |p: bevy::math::Vec3| {
+            (
+                (p.x * 10_000.0).round() as i64,
+                (p.y * 10_000.0).round() as i64,
+                (p.z * 10_000.0).round() as i64,
+            )
+        };
+
+        let mut vertices = HashSet::new();
+        let mut directed: HashMap<((i64, i64, i64), (i64, i64, i64)), usize> = HashMap::new();
+        let mut signed_vol6 = 0.0f64;
+
+        for (ti, tri) in indices.chunks_exact(3).enumerate() {
+            let (p0, p1, p2) = (positions[tri[0]], positions[tri[1]], positions[tri[2]]);
+            let (a, b, c) = (
+                DVec3::new(f64::from(p0.x), f64::from(p0.y), f64::from(p0.z)),
+                DVec3::new(f64::from(p1.x), f64::from(p1.y), f64::from(p1.z)),
+                DVec3::new(f64::from(p2.x), f64::from(p2.y), f64::from(p2.z)),
+            );
+            let cross = (b - a).cross(c - a);
+            let area2 = cross.length();
+            assert!(area2 > 0.0, "triangle {ti} has non-positive area ({area2})");
+            signed_vol6 += a.dot(b.cross(c));
+
+            let q = [quant(p0), quant(p1), quant(p2)];
+            for v in q {
+                vertices.insert(v);
+            }
+            for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
+                *directed.entry(e).or_insert(0) += 1;
+            }
+        }
+
+        let unpaired = directed
+            .iter()
+            .filter(|&(&(u, v), &c)| c != 1 || directed.get(&(v, u)).copied() != Some(1))
+            .count();
+        assert_eq!(unpaired, 0, "mesh has {unpaired} unpaired or non-manifold half-edges");
+
+        let volume = signed_vol6 / 6.0;
+        let tol = 1e-3 * expected_volume.abs().max(1e-3);
+        assert!(
+            (volume - expected_volume).abs() <= tol,
+            "signed volume {volume} differs from expected {expected_volume} (tol {tol})"
+        );
+
+        let v = vertices.len() as isize;
+        let e = (directed.len() / 2) as isize;
+        let f = (indices.len() / 3) as isize;
+        let euler = v - e + f;
+        let expected_euler = 2 - 2 * expected_genus as isize;
+        assert_eq!(
+            euler, expected_euler,
+            "Euler characteristic V({v}) - E({e}) + F({f}) = {euler}, expected {expected_euler} for genus {expected_genus}"
+        );
+    }
+
+    fn expected_volume(outer: &[Vec2], holes: &[Vec<Vec2>], depth: f32) -> f64 {
+        let outer_area = f64::from(signed_area(outer).abs());
+        let hole_area: f64 = holes.iter().map(|h| f64::from(signed_area(h).abs())).sum();
+        (outer_area - hole_area) * f64::from(depth)
+    }
+
+    #[test]
+    fn issue_35_collinear_outer_and_hole_vertices_are_watertight() {
+        // Collinear midpoint on outer ring, 0 holes.
+        let collinear_outer = vec![
+            Vec2::new(-0.5, -0.5),
+            Vec2::new(0.0, -0.5),
+            Vec2::new(0.5, -0.5),
+            Vec2::new(0.5, 0.0),
+            Vec2::new(0.5, 0.5),
+            Vec2::new(-0.5, 0.5),
+        ];
+        let mesh = polygon_mesh(&collinear_outer, None, &[], 1.0, 0.0, 1);
+        assert_watertight_manifold(&mesh, expected_volume(&collinear_outer, &[], 1.0), 0);
+
+        // Collinear vertices on both outer ring and hole ring.
+        let collinear_hole = vec![
+            Vec2::new(-0.2, -0.2),
+            Vec2::new(-0.2, 0.0),
+            Vec2::new(-0.2, 0.2),
+            Vec2::new(0.0, 0.2),
+            Vec2::new(0.2, 0.2),
+            Vec2::new(0.2, -0.2),
+        ];
+        let mesh_with_hole =
+            polygon_mesh(&collinear_outer, None, std::slice::from_ref(&collinear_hole), 1.5, 0.0, 1);
+        assert_watertight_manifold(
+            &mesh_with_hole,
+            expected_volume(&collinear_outer, &[collinear_hole], 1.5),
+            1,
+        );
+    }
+
+    #[test]
+    fn issue_35_aligned_rows_and_grids_of_holes_are_watertight() {
+        let unit_square = vec![
+            Vec2::new(-0.5, -0.5),
+            Vec2::new(0.5, -0.5),
+            Vec2::new(0.5, 0.5),
+            Vec2::new(-0.5, 0.5),
+        ];
+
+        // 2 aligned rectangular holes sharing y_min/y_max.
+        let two_aligned = vec![
+            rect_cw(-0.35, -0.25, -0.05, 0.25),
+            rect_cw(0.05, -0.25, 0.35, 0.25),
+        ];
+        let mesh = polygon_mesh(&unit_square, None, &two_aligned, 1.0, 0.0, 1);
+        assert_watertight_manifold(&mesh, expected_volume(&unit_square, &two_aligned, 1.0), 2);
+
+        // 10-slot horizontal row of aligned rectangular holes.
+        let wide_plate = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(11.0, 0.0),
+            Vec2::new(11.0, 2.0),
+            Vec2::new(0.0, 2.0),
+        ];
+        let ten_slots: Vec<Vec<Vec2>> = (0..10)
+            .map(|i| {
+                let x0 = 0.5 + i as f32;
+                rect_cw(x0, 0.4, x0 + 0.6, 1.6)
+            })
+            .collect();
+        let mesh_row = polygon_mesh(&wide_plate, None, &ten_slots, 0.5, 0.0, 1);
+        assert_watertight_manifold(
+            &mesh_row,
+            expected_volume(&wide_plate, &ten_slots, 0.5),
+            10,
+        );
+
+        // 8x5 grid of 16-gon holes (40 holes).
+        let grid_plate = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(9.0, 0.0),
+            Vec2::new(9.0, 6.0),
+            Vec2::new(0.0, 6.0),
+        ];
+        let mut grid_holes = Vec::with_capacity(40);
+        for row in 0..5 {
+            for col in 0..8 {
+                let center = Vec2::new(1.0 + col as f32, 1.0 + row as f32);
+                grid_holes.push(regular_ngon_cw(center, 0.3, 16, 0.0));
+            }
+        }
+        let mesh_grid = polygon_mesh(&grid_plate, None, &grid_holes, 0.4, 0.0, 1);
+        assert_watertight_manifold(
+            &mesh_grid,
+            expected_volume(&grid_plate, &grid_holes, 0.4),
+            grid_holes.len(),
+        );
+    }
+
+    #[test]
+    fn issue_35_shared_anchor_both_orderings_are_watertight() {
+        let diamond = vec![
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(0.0, -1.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+        ];
+        let hole_lower = vec![
+            Vec2::new(0.4, -0.25),
+            Vec2::new(0.6, -0.25),
+            Vec2::new(0.5, -0.35),
+        ];
+        let hole_upper = vec![
+            Vec2::new(0.35, 0.25),
+            Vec2::new(0.45, 0.35),
+            Vec2::new(0.55, 0.25),
+        ];
+        let hole_mid = vec![
+            Vec2::new(0.2, -0.05),
+            Vec2::new(0.2, 0.05),
+            Vec2::new(0.45, 0.0),
+        ];
+
+        for holes in [
+            vec![hole_lower.clone(), hole_upper.clone()],
+            vec![hole_upper.clone(), hole_lower.clone()],
+            vec![hole_lower, hole_mid, hole_upper],
+        ] {
+            let mesh = polygon_mesh(&diamond, None, &holes, 1.0, 0.0, 1);
+            assert_watertight_manifold(&mesh, expected_volume(&diamond, &holes, 1.0), holes.len());
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        /// Randomized strictly interior multi-hole extrusions satisfy 2-manifold
+        /// half-edge pairing, signed volume, and Euler characteristic V - E + F = 2 - 2g.
+        fn proptest_extruded_multi_hole_watertight_manifold(
+            cols in 1usize..=3,
+            rows in 1usize..=2,
+            collinear_extra in 0usize..=2,
+            sides in prop::collection::vec(3usize..=8, 6),
+            radii in prop::collection::vec(0.15f32..0.34f32, 6),
+            phases in prop::collection::vec(0.0f32..TAU, 6),
+            jitter_x in prop::collection::vec(-0.08f32..0.08f32, 6),
+            jitter_y in prop::collection::vec(-0.08f32..0.08f32, 6),
+            depth in 0.2f32..2.5f32,
+        ) {
+            let w = cols as f32 + 1.0;
+            let h = rows as f32 + 1.0;
+            let mut outer = vec![Vec2::new(0.0, 0.0)];
+            for k in 1..=collinear_extra {
+                outer.push(Vec2::new(w * k as f32 / (collinear_extra + 1) as f32, 0.0));
+            }
+            outer.push(Vec2::new(w, 0.0));
+            outer.push(Vec2::new(w, h));
+            outer.push(Vec2::new(0.0, h));
+
+            let mut holes = Vec::with_capacity(cols * rows);
+            let mut idx = 0;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let cx = 1.0 + c as f32 + jitter_x[idx];
+                    let cy = 1.0 + r as f32 + jitter_y[idx];
+                    holes.push(regular_ngon_cw(
+                        Vec2::new(cx, cy),
+                        radii[idx],
+                        sides[idx],
+                        phases[idx],
+                    ));
+                    idx += 1;
+                }
+            }
+
+            let mesh = polygon_mesh(&outer, None, &holes, depth, 0.0, 1);
+            assert_watertight_manifold(&mesh, expected_volume(&outer, &holes, depth), holes.len());
+        }
+    }
+}
