@@ -522,14 +522,16 @@ impl RetainedWorld {
                 continue;
             }
 
-            self.recorder.set_position(self.positions[slot]);
-            self.recorder.set_rotation(self.rotations[slot]);
-            self.recorder.set_scale(self.scales[slot]);
-            self.recorder.set_render_state(self.render_states[slot]);
-
             let shape = &self.shapes[slot];
             let props = self.properties[slot];
-            self.recorder.add_instance(shape, props);
+            self.recorder.add_instance_with_state(
+                shape,
+                props,
+                self.positions[slot],
+                self.rotations[slot],
+                self.scales[slot],
+                self.render_states[slot],
+            );
         }
 
         self.recorder.end();

@@ -605,6 +605,81 @@ impl SpecializedMeshPipeline for InstancedPipeline {
     }
 }
 
+/// Maps a batch mesh's vertex count to an LOD bucket (0 = Minimal .. 4 = Extreme).
+pub(crate) fn lod_level_for_mesh(mesh: &Mesh) -> u8 {
+    match mesh.count_vertices() {
+        0..50 => 0,
+        50..100 => 1,
+        100..200 => 2,
+        200..400 => 3,
+        _ => 4,
+    }
+}
+
+impl crate::batch::BatchRecorder {
+    /// Spawns entities with [`InstancedBatchData`] components from the collected
+    /// batches. Each batch becomes one entity that the GPU instanced render
+    /// pipeline draws with a single `draw_indexed` call.
+    ///
+    /// Returns the spawned entities so the caller can manage their lifecycle.
+    pub fn render_batches(
+        &mut self,
+        commands: &mut bevy::ecs::system::Commands,
+        mut meshes: bevy::ecs::system::ResMut<bevy::asset::Assets<Mesh>>,
+        parent: Option<bevy::prelude::Entity>,
+    ) -> Vec<bevy::prelude::Entity> {
+        use crate::render_pipeline::InstancedBufferData;
+        use crate::style::BlendMode;
+
+        let mut spawned = Vec::new();
+
+        for (key, batch) in self.non_empty_batches() {
+            let mesh_handle = meshes.add(batch.mesh.clone());
+            let buffer_data = InstancedBufferData::from_slices_with_deformation(
+                &batch.transforms[..batch.count],
+                &batch.properties[..batch.count],
+                &batch.deformations[..batch.count],
+            );
+            let custom_shader = match &key.blend_mode {
+                BlendMode::Custom(handle) => Some(handle.clone()),
+                _ => None,
+            };
+            let mesh_id = mesh_handle.id();
+            let mesh_aabb = AABB::from_mesh(&batch.mesh);
+            let lod_level = lod_level_for_mesh(&batch.mesh);
+
+            let entity_id = commands
+                .spawn((
+                    Mesh3d(mesh_handle),
+                    InstancedBatchData {
+                        mesh_id,
+                        instance_count: buffer_data.instance_count,
+                        transforms: buffer_data.transforms,
+                        properties: buffer_data.properties,
+                        dirty: batch.is_dirty(),
+                        render_state: key.render_state,
+                        mesh_aabb,
+                        lod_level,
+                        lod_transition_weight: 0.0,
+                        custom_shader,
+                    },
+                    Transform::default(),
+                    GlobalTransform::default(),
+                ))
+                .id();
+
+            if let Some(p) = parent {
+                commands.entity(p).add_child(entity_id);
+            }
+
+            spawned.push(entity_id);
+        }
+
+        self.acknowledge_all();
+        spawned
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

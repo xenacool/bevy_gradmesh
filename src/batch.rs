@@ -23,8 +23,6 @@ use std::hash::{Hash, Hasher};
 
 use crate::RenderState;
 use crate::appearance::AppearanceSnapshot;
-#[cfg(feature = "pbr")]
-use crate::culling::AABB;
 use crate::material::{GradMeshUniformBuffer, Vec4};
 use crate::mix_space::MixSpace;
 use crate::shape::{Shape, ShapeDetail};
@@ -568,14 +566,34 @@ impl BatchRecorder {
 
 
     /// Add an instance with the given shape and properties to the current batch.
-    /// Used internally by `RetainedWorld` to replay retained slots.
-    pub fn add_instance(&mut self, shape: &Shape, mut properties: InstanceProperties) {
-        let transform = InstanceTransform::from_trs(self.position, self.rotation, self.scale);
+    pub fn add_instance(&mut self, shape: &Shape, properties: InstanceProperties) {
+        self.add_instance_with_state(
+            shape,
+            properties,
+            self.position,
+            self.rotation,
+            self.scale,
+            self.render_state,
+        );
+    }
+
+    /// Add an instance with explicit transform and render state without mutating
+    /// the recorder's cursor state.
+    pub fn add_instance_with_state(
+        &mut self,
+        shape: &Shape,
+        mut properties: InstanceProperties,
+        position: Vec3,
+        rotation: Quat,
+        scale: Vec3,
+        render_state: RenderState,
+    ) {
+        let transform = InstanceTransform::from_trs(position, rotation, scale);
 
         // Gradients span the instance: carry its half-extent (world units) to the shader in
         // `direction.w`, which is zero for every recorder style and otherwise unused.
         if properties.flags.x > 0.5 {
-            let half = (shape.bounds().half_extents() * self.scale.abs()).max_element();
+            let half = (shape.bounds().half_extents() * scale.abs()).max_element();
             properties.direction.w = half.max(1e-4);
         }
 
@@ -593,7 +611,7 @@ impl BatchRecorder {
             &mut self.batches,
             &mut self.mesh_cache,
             shape,
-            self.render_state,
+            render_state,
             transform,
             properties,
         );
@@ -873,102 +891,9 @@ impl BatchRecorder {
         self.add_instance(&shape, props);
     }
 
-    // --- Rendering ---
-
-    #[cfg(feature = "pbr")]
-    /// Spawns entities with `InstancedBatchData` components from the collected
-    /// batches.  Each batch becomes one entity that the GPU instanced render
-    /// pipeline draws with a single `draw_indexed` call.
-    ///
-    /// Returns the spawned entities so the caller can manage their lifecycle.
-    pub fn render_batches(
-        &mut self,
-        commands: &mut bevy::ecs::system::Commands,
-        mut meshes: bevy::ecs::system::ResMut<bevy::asset::Assets<Mesh>>,
-        parent: Option<bevy::prelude::Entity>,
-    ) -> Vec<bevy::prelude::Entity> {
-        use crate::render_pipeline::InstancedBufferData;
-        use bevy::prelude::*;
-
-        let mut spawned = Vec::new();
-
-        for (key, batch) in self.batches.iter() {
-            if batch.is_empty() {
-                continue;
-            }
-
-            let mesh_handle = meshes.add(batch.mesh.clone());
-
-            // Build the GPU buffer data for this batch with deformation
-            let buffer_data = InstancedBufferData::from_slices_with_deformation(
-                &batch.transforms[..batch.count],
-                &batch.properties[..batch.count],
-                &batch.deformations[..batch.count],
-            );
-
-            // Extract custom shader handle from blend mode, if any
-            let custom_shader = match &key.blend_mode {
-                BlendMode::Custom(handle) => Some(handle.clone()),
-                _ => None,
-            };
-
-            // Spawn a single entity per batch with InstancedBatchData
-            let mesh_id = mesh_handle.id();
-            let mesh_aabb = AABB::from_mesh(&batch.mesh);
-            // Determine LOD level from the shape detail encoded in the mesh
-            let vertex_count = batch.mesh.count_vertices();
-            let lod_level = if vertex_count < 50 {
-                0
-            }
-            // Minimal
-            else if vertex_count < 100 {
-                1
-            }
-            // Low
-            else if vertex_count < 200 {
-                2
-            }
-            // Medium
-            else if vertex_count < 400 {
-                3
-            }
-            // High
-            else {
-                4
-            }; // Extreme
-            let entity_id = commands
-                .spawn((
-                    Mesh3d(mesh_handle.clone()),
-                    crate::instanced_render::InstancedBatchData {
-                        mesh_id,
-                        instance_count: buffer_data.instance_count,
-                        transforms: buffer_data.transforms,
-                        properties: buffer_data.properties,
-                        dirty: batch.is_dirty(),
-                        render_state: key.render_state,
-                        mesh_aabb,
-                        lod_level,
-                        lod_transition_weight: 0.0,
-                        custom_shader,
-                    },
-                    Transform::default(),
-                    GlobalTransform::default(),
-                ))
-                .id();
-
-            if let Some(p) = parent {
-                commands.entity(p).add_child(entity_id);
-            }
-
-            spawned.push(entity_id);
-        }
-
-        // Acknowledge all batch changes after rendering
-        for batch in self.batches.values_mut() {
-            batch.acknowledge_changes();
-        }
-
-        spawned
+    /// Iterates over all non-empty recorded batches.
+    pub(crate) fn non_empty_batches(&self) -> impl Iterator<Item = (&BatchKey, &Batch)> {
+        self.batches.iter().filter(|(_, b)| !b.is_empty())
     }
 
     /// Acknowledge all dirty flags without rendering (skip frame).

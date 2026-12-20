@@ -64,15 +64,7 @@ impl PolylineConfig {
             .unwrap_or(self.thickness);
         if r.is_finite() { r.max(0.0) } else { 0.0 }
     }
-    /// Build a GPU-friendly mesh from the polyline configuration.
-    ///
-    /// Instead of generating full cylinder/sphere geometry on the CPU,
-    /// this creates a compact vertex buffer where each point is paired
-    /// with angle parameters. The vertex shader (polyline_gpu.wgsl)
-    /// expands each point into tube cross-section geometry.
-    ///
-    /// This avoids per-frame CPU geometry regeneration for animated
-    /// polylines - only point positions need updating via buffer writes.
+    /// Builds a tube mesh from the polyline configuration.
     pub fn build_gpu_mesh(&self) -> Mesh {
         if self.points.is_empty() {
             let mut mesh = Mesh::new(

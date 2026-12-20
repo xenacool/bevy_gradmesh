@@ -684,11 +684,7 @@ pub fn render_standalone_batches(
 
     let mut spawned = Vec::new();
 
-    for batch in recorder.batches.values() {
-        if batch.is_empty() {
-            continue;
-        }
-
+    for (_, batch) in recorder.non_empty_batches() {
         let mesh_handle = meshes.add(batch.mesh.clone());
 
         let buffer_data = InstancedBufferData::from_slices_with_deformation(
@@ -699,17 +695,12 @@ pub fn render_standalone_batches(
 
         let mesh_id = mesh_handle.id();
         let mesh_aabb = AABB::from_mesh(&batch.mesh);
-        let vertex_count = batch.mesh.count_vertices();
-        let lod_level = if vertex_count < 50 {
-            0
-        } else if vertex_count < 100 {
-            1
-        } else if vertex_count < 200 {
-            2
-        } else if vertex_count < 400 {
-            3
-        } else {
-            4
+        let lod_level = match batch.mesh.count_vertices() {
+            0..50 => 0,
+            50..100 => 1,
+            100..200 => 2,
+            200..400 => 3,
+            _ => 4,
         };
 
         let entity_id = commands
@@ -736,9 +727,7 @@ pub fn render_standalone_batches(
         spawned.push(entity_id);
     }
 
-    for batch in recorder.batches.values_mut() {
-        batch.acknowledge_changes();
-    }
+    recorder.acknowledge_all();
 
     spawned
 }

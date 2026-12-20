@@ -78,8 +78,7 @@ fn add_gradient(
     to: [f32; 3],
     direction: Vec3,
 ) {
-    recorder.set_position(origin);
-    recorder.add_instance(
+    recorder.add_instance_with_state(
         shape,
         InstanceProperties::from_style(
             [from[0], from[1], from[2], 1.0],
@@ -90,6 +89,10 @@ fn add_gradient(
             MixSpace::default(),
             None,
         ),
+        origin,
+        Quat::IDENTITY,
+        Vec3::ONE,
+        bevy_gradmesh::RenderState::default(),
     );
 }
 
@@ -104,12 +107,21 @@ fn setup(mut commands: Commands, meshes: ResMut<Assets<Mesh>>) {
     recorder.begin();
 
     // Ground slab
-    recorder.set_position(Vec3::new(0.0, -0.01, 0.0));
-    recorder.cuboid(
-        Vec3::new(120.0, 0.02, 120.0),
-        0.0,
-        ShapeDetail::Low,
-        [0.17, 0.16, 0.22, 1.0],
+    recorder.add_instance_with_state(
+        &Shape::cuboid(Vec3::new(120.0, 0.02, 120.0), 0.0, ShapeDetail::Low),
+        InstanceProperties::from_style(
+            [0.17, 0.16, 0.22, 1.0],
+            [0.17, 0.16, 0.22, 1.0],
+            [0.0, 1.0, 0.0, 0.0],
+            ColorMode::Single,
+            BlendMode::Opaque,
+            MixSpace::default(),
+            None,
+        ),
+        Vec3::new(0.0, -0.01, 0.0),
+        Quat::IDENTITY,
+        Vec3::ONE,
+        bevy_gradmesh::RenderState::default(),
     );
 
     // Helper: record a Bezier tube at `origin` with a gradient along X.
