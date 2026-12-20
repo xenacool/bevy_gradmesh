@@ -48,32 +48,24 @@
 //! - **Batched**: Use `BatchRecorder` for manual per-frame batch accumulation.
 //!   Call `render_batches()` to spawn entities from batches.
 
-pub mod appearance;
-pub mod batch;
-pub mod culling;
-pub mod deformation;
 mod geometry;
-pub mod immediate;
-#[cfg(feature = "pbr")]
-pub mod instanced_render;
-pub mod lod;
 pub mod material;
 pub mod material2d;
-#[cfg(feature = "pbr")]
-pub mod material_interning;
-pub mod mesh_utils;
+mod mesh;
 pub mod mix_space;
-pub mod outline;
 pub mod plugin;
-pub mod polyline_gpu;
-mod render_pipeline;
-pub mod retained;
+mod render;
 pub mod sdf2d;
 mod sdf2d_polygon;
 pub mod shape;
-pub mod spline;
 mod standalone_pipeline;
 pub mod style;
+
+pub use mesh::{mesh_utils, outline, polyline_gpu, spline};
+#[cfg(feature = "pbr")]
+pub use render::{instanced_render, material_interning};
+pub(crate) use render::render_pipeline;
+pub use render::{appearance, batch, culling, deformation, immediate, lod, retained};
 
 pub use appearance::{AppearanceSnapshot, AppearanceType};
 pub use batch::{
@@ -154,5 +146,11 @@ pub(crate) mod app_support {
 
     pub(crate) fn has_embedded_registry(app: &App) -> bool {
         app.world().contains_resource::<EmbeddedAssetRegistry>()
+    }
+
+    #[cfg(feature = "pbr")]
+    pub(crate) fn instanced_shader_path() -> bevy::asset::AssetPath<'static> {
+        bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!("shader/instanced.wesl"))
+            .with_source("embedded")
     }
 }

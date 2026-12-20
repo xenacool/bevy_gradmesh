@@ -472,9 +472,7 @@ fn init_instanced_pipeline(
     let Some(mesh_pipeline) = mesh_pipeline else {
         return;
     };
-    use bevy::asset::AssetPath;
-    let path = AssetPath::from_path_buf(bevy::asset::embedded_path!("shader/instanced.wesl"))
-        .with_source("embedded");
+    let path = crate::app_support::instanced_shader_path();
     let shader = asset_server.load(path);
     commands.insert_resource(InstancedPipeline::new(mesh_pipeline.clone(), shader));
 }
@@ -843,7 +841,7 @@ mod tests {
 
     #[test]
     fn instanced_shader_never_references_group_2_or_mesh_bindings() {
-        let src = include_str!("shader/instanced.wesl");
+        let src = include_str!("../shader/instanced.wesl");
         assert!(
             !src.contains("mesh_bindings") && !src.contains("mesh_functions"),
             "instanced.wesl must not import per-entity mesh_bindings/mesh_functions"
