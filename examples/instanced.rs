@@ -88,38 +88,6 @@ fn setup(
         Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
     ));
 
-    // Label
-    commands.spawn((
-        Text::new("Instanced Rendering: 500 spheres in 1 batch"),
-        TextFont {
-            font_size: 24.0.into(),
-            ..default()
-        },
-        TextColor(Color::srgb(1.0, 1.0, 1.0)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(16),
-            left: px(16),
-            ..default()
-        },
-    ));
-
-    // Label for stats
-    commands.spawn((
-        Text::new(""),
-        TextFont {
-            font_size: 18.0.into(),
-            ..default()
-        },
-        TextColor(Color::srgb(0.8, 0.8, 0.8)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(48),
-            left: px(16),
-            ..default()
-        },
-    ));
-
     // Initialize recorder
     commands.insert_resource(InstancedRecorder(BatchRecorder::new()));
 }

@@ -297,7 +297,9 @@ impl Batch {
         self.transforms.push(transform);
         self.properties.push(properties);
         self.deformations
-            .push(crate::deformation::DeformationParams::none());
+            .push(crate::deformation::DeformationParams::from_vec4(
+                properties.deformation,
+            ));
         self.count += 1;
         self.mark_dirty();
     }
@@ -1263,6 +1265,49 @@ mod grouping_tests {
         let batches = group_instances(&sample_records(&samples));
         assert_eq!(batches.len(), samples.len());
         assert!(batches.iter().all(|(_, b)| b.count == 1));
+    }
+
+    #[test]
+    fn batch_recorder_preserves_deformation_in_gpu_buffer_data() {
+        use crate::deformation::DeformationParams;
+        use crate::render_pipeline::InstancedBufferData;
+        use crate::shape::ShapeDetail;
+
+        let mut recorder = BatchRecorder::new();
+        let expected = [
+            DeformationParams::none(),
+            DeformationParams::wobble(0.15, 3.0, 0.5),
+            DeformationParams::pulse(0.2, 2.5, 1.0),
+            DeformationParams::morph(0.25, 1.5, 3.0),
+            DeformationParams::none(), // verifies pending_deformation resets after each instance
+        ];
+
+        recorder.begin();
+        for (i, deform) in expected.iter().enumerate() {
+            recorder.set_position(Vec3::new(i as f32, 0.0, 0.0));
+            if i < 4 {
+                recorder.set_deformation(*deform);
+            }
+            recorder.sphere(0.5, ShapeDetail::Low, [1.0, 0.5, 0.25, 1.0]);
+        }
+        recorder.end();
+
+        let batches: Vec<_> = recorder.non_empty_batches().collect();
+        assert_eq!(batches.len(), 1);
+        let batch = batches[0].1;
+        assert_eq!(batch.count, expected.len());
+
+        let buffer = InstancedBufferData::from_slices_with_deformation(
+            &batch.transforms[..batch.count],
+            &batch.properties[..batch.count],
+            &batch.deformations[..batch.count],
+        );
+        assert_eq!(buffer.instance_count as usize, expected.len());
+
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(batch.deformations[i].to_vec4(), want.to_vec4());
+            assert_eq!(buffer.properties[i].deformation, want.to_vec4());
+        }
     }
 
     proptest! {

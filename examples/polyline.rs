@@ -45,6 +45,7 @@ pub fn run(app: &mut App) {
         )
         .insert_resource(ClearColor(Color::srgb(0.1, 0.1, 0.12)))
         .add_systems(Startup, setup)
+        .add_systems(Update, animate_polylines)
         .add_systems(PostUpdate, position_labels)
         ;
 }
@@ -58,10 +59,12 @@ fn main() {
 #[derive(Component)]
 struct WorldLabel(Vec3);
 
+#[derive(Component)]
+struct Spin(f32);
+
 /// Pastel and deep colour stops used across the scene.
 const BUTTER: [f32; 3] = [1.0, 0.93, 0.58];
 const PINK: [f32; 3] = [1.0, 0.70, 0.82];
-const MINT: [f32; 3] = [0.62, 0.93, 0.80];
 const SKY: [f32; 3] = [0.62, 0.80, 1.0];
 const LILAC: [f32; 3] = [0.82, 0.72, 0.98];
 const ROSE: [f32; 3] = [0.80, 0.25, 0.42];
@@ -90,13 +93,17 @@ fn setup(
                           material: GradMeshMaterial2d,
                           origin: Vec3,
                           label: &str,
-                          label_offset: Vec3| {
-        commands.spawn((
-            Mesh2d(meshes.add(shape.build_2d())),
-            MeshMaterial2d(materials.add(material)),
-            Transform::from_translation(origin),
-        ));
+                          label_offset: Vec3|
+     -> Entity {
+        let entity = commands
+            .spawn((
+                Mesh2d(meshes.add(shape.build_2d())),
+                MeshMaterial2d(materials.add(material)),
+                Transform::from_translation(origin),
+            ))
+            .id();
         spawn_label(commands, label, origin + label_offset);
+        entity
     };
 
     // --- Open zigzag: butter -> pink along the path, mitred joints ---
@@ -110,7 +117,7 @@ fn setup(
     );
 
     // --- Closed hexagon: rose -> pink around the loop ---
-    spawn_line(
+    let hex = spawn_line(
         &mut commands,
         Shape::polyline_2d(hexagon_points(78.0), 12.0, true, 8),
         gradient(ROSE, PINK),
@@ -118,6 +125,7 @@ fn setup(
         "Closed Loop",
         Vec3::new(0.0, 110.0, 0.0),
     );
+    commands.entity(hex).insert(Spin(-0.5));
 
     // --- Thick zigzag: lilac -> sky ---
     spawn_line(
@@ -147,7 +155,7 @@ fn setup(
             2.0 + 18.0 * t
         })
         .collect();
-    spawn_line(
+    let ribbon = spawn_line(
         &mut commands,
         Shape::ribbon_2d(spiral, spiral_widths, false),
         gradient(TEAL, BUTTER),
@@ -155,7 +163,14 @@ fn setup(
         "Tapered Ribbon",
         Vec3::new(0.0, 120.0, 0.0),
     );
-    let _ = MINT;
+    commands.entity(ribbon).insert(Spin(0.8));
+}
+
+fn animate_polylines(time: Res<Time>, mut query: Query<(&Spin, &mut Transform)>) {
+    let dt = time.delta_secs();
+    for (spin, mut transform) in &mut query {
+        transform.rotate_z(spin.0 * dt);
+    }
 }
 
 /// Generate zigzag points for polyline demos.
