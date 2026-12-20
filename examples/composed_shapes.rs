@@ -39,7 +39,7 @@ pub fn run(app: &mut App) {
             AutoScreenshotPlugin::new("screenshot_composed_shapes.png")
                 .with_title("Composed Shapes")
                 .with_description("Compound, extruded, lathe, PBR styles and a ghost preview")
-                .wait_frames(3),
+                .wait_frames(10),
         )
         .add_systems(Startup, setup)
         ;
@@ -128,10 +128,10 @@ fn setup(
         true,
     );
 
-    // Wall with an arched door opening, extruded from one polygon with a hole.
+    // Wall with an arched opening, extruded from one polygon with a strictly interior hole.
     let wall = Shape::extruded_polygon_with_holes(
         rounded_rectangle(Vec2::new(4.0, 3.4), 0.15, 3),
-        vec![arch(1.2, 2.0, 10).into_iter().map(|p| p - Vec2::new(0.0, 0.7)).collect()],
+        vec![arch(1.2, 1.8, 10).into_iter().map(|p| p - Vec2::new(0.0, 0.35)).collect()],
         0.5,
         0.35,
         d,
