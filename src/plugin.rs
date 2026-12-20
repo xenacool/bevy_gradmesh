@@ -332,14 +332,29 @@ fn publish_material_stats(
     }
 }
 
+#[derive(Resource)]
+struct GradMeshCommonRegistered;
+
+#[cfg(feature = "pbr")]
+#[derive(Resource)]
+struct GradMeshPbrRegistered;
+
 /// Tick the deformation time resource each frame.
-fn tick_deformation(mut deformation: ResMut<Deformation>, time: Res<bevy::time::Time>) {
-    deformation.tick(time.delta().as_secs_f32());
+fn tick_deformation(mut deformation: ResMut<Deformation>, time: Option<Res<bevy::time::Time>>) {
+    if let Some(time) = time {
+        deformation.tick(time.delta().as_secs_f32());
+    }
 }
 
 /// Registers everything that does not need `bevy_pbr`: the shared mesh cache,
 /// the deformation clock, the standalone pipeline and the 2D material paths.
 fn build_common(app: &mut bevy::app::App) {
+    if app.world().contains_resource::<GradMeshCommonRegistered>() {
+        return;
+    }
+    app.insert_resource(GradMeshCommonRegistered);
+
+    crate::app_support::ensure_asset::<Mesh>(app);
     app.add_plugins(StandaloneRenderPlugin)
         .add_systems(bevy::app::Last, publish_cache_stats)
         .init_resource::<MeshCache>()
@@ -347,9 +362,12 @@ fn build_common(app: &mut bevy::app::App) {
         .init_resource::<Deformation>()
         .add_systems(bevy::app::Update, tick_deformation);
 
-    // The 2D materials need Bevy's 2D mesh renderer; only register them when
-    // that renderer is present (otherwise add `GradMesh2dPlugin` manually).
-    if app.is_plugin_added::<bevy::sprite_render::Mesh2dRenderPlugin>() {
+    // When `RenderApp` is absent, register the 2D plugins so their asset stores
+    // are initialized headlessly. When `RenderApp` is present, only wire the 2D
+    // render pipelines if Bevy's 2D mesh renderer is present.
+    if !crate::app_support::has_render_app(app)
+        || app.is_plugin_added::<bevy::sprite_render::Mesh2dRenderPlugin>()
+    {
         app.add_plugins(crate::material2d::GradMesh2dPlugin);
         app.add_plugins(crate::sdf2d::SdfMaterial2dPlugin);
     }
@@ -373,28 +391,48 @@ impl GradMeshPlugin {
 pub struct GradMeshMobilePlugin;
 
 impl Plugin for GradMeshMobilePlugin {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, app: &mut bevy::app::App) {
         build_common(app);
     }
 }
 
 impl Plugin for GradMeshPlugin {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, app: &mut bevy::app::App) {
         build_common(app);
 
         #[cfg(feature = "pbr")]
         {
-            // Embed the shaders so they're available when plugins load them
-            bevy::asset::embedded_asset!(app, "shader/gradmesh.wesl");
-            bevy::asset::embedded_asset!(app, "shader/instanced.wesl");
-            app.add_systems(bevy::app::Last, publish_material_stats);
+            if app.world().contains_resource::<GradMeshPbrRegistered>() {
+                return;
+            }
+            app.insert_resource(GradMeshPbrRegistered);
 
-            app.add_plugins(MaterialPlugin::<
-                ExtendedMaterial<StandardMaterial, GradMeshExtension>,
-            >::default())
+            type PbrMaterial = ExtendedMaterial<StandardMaterial, GradMeshExtension>;
+
+            app.add_systems(bevy::app::Last, publish_material_stats)
                 .add_plugins(crate::instanced_render::InstancedRenderPlugin)
                 .init_resource::<GradMeshMaterialPool>()
                 .add_systems(bevy::app::Update, warn_excessive_materials);
+
+            if crate::app_support::has_render_app(app) {
+                if crate::app_support::has_embedded_registry(app) {
+                    bevy::asset::embedded_asset!(app, "shader/gradmesh.wesl");
+                    bevy::asset::embedded_asset!(app, "shader/instanced.wesl");
+                }
+                if !app.is_plugin_added::<MaterialPlugin<PbrMaterial>>() {
+                    app.add_plugins(MaterialPlugin::<PbrMaterial>::default());
+                }
+            } else {
+                crate::app_support::ensure_asset::<PbrMaterial>(app);
+            }
         }
     }
 }

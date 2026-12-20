@@ -477,10 +477,13 @@ impl Default for MaterialWarning {
 /// app.add_systems(Update, warn_excessive_materials);
 /// ```
 pub fn warn_excessive_materials(
-    materials: bevy::ecs::system::Res<Assets<GradMeshMaterial>>,
+    materials: Option<bevy::ecs::system::Res<Assets<GradMeshMaterial>>>,
     config: Option<bevy::ecs::system::Res<MaterialWarning>>,
     mut warned: Local<bool>,
 ) {
+    let Some(materials) = materials else {
+        return;
+    };
     let threshold = config.map_or(MATERIAL_WARNING_THRESHOLD, |c| c.threshold);
     let count = materials.len();
     if count > threshold && !*warned {

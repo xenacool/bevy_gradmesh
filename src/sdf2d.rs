@@ -774,16 +774,34 @@ impl Material2d for SdfMaterial2d {
     }
 }
 
+#[derive(bevy::ecs::resource::Resource)]
+struct SdfMaterial2dRegistered;
+
 /// Registers [`SdfMaterial2d`]. [`GradMeshPlugin`](crate::GradMeshPlugin) adds it
 /// automatically when Bevy's 2D mesh renderer is present; it is safe to add twice.
 pub struct SdfMaterial2dPlugin;
 
 impl Plugin for SdfMaterial2dPlugin {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, app: &mut App) {
+        if app.world().contains_resource::<SdfMaterial2dRegistered>() {
+            return;
+        }
+        app.insert_resource(SdfMaterial2dRegistered);
+
+        if !crate::app_support::has_render_app(app) {
+            crate::app_support::ensure_asset::<SdfMaterial2d>(app);
+            return;
+        }
         if app.is_plugin_added::<Material2dPlugin<SdfMaterial2d>>() {
             return;
         }
-        bevy::asset::embedded_asset!(app, "shader/sdf2d.wesl");
+        if crate::app_support::has_embedded_registry(app) {
+            bevy::asset::embedded_asset!(app, "shader/sdf2d.wesl");
+        }
         app.add_plugins(Material2dPlugin::<SdfMaterial2d>::default());
     }
 }

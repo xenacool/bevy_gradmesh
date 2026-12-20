@@ -249,3 +249,260 @@ mod retained {
             .unwrap();
     }
 }
+
+mod headless_and_idempotency {
+    use super::*;
+    use bevy_gradmesh::{
+        GradMesh2dPlugin, GradMeshMaterial2d, GradMeshMobilePlugin, SdfMaterial2d,
+        SdfMaterial2dPlugin, StandaloneRenderPlugin, Style,
+    };
+    use proptest::prelude::*;
+
+    fn assert_headless_assets_and_resources(app: &App, expect_pbr: bool) {
+        assert!(app.world().contains_resource::<MeshCache>());
+        assert!(app.world().contains_resource::<InstancedStats>());
+        assert!(app.world().contains_resource::<Deformation>());
+        assert!(app.world().contains_resource::<Assets<Mesh>>());
+        assert!(app.world().contains_resource::<Assets<GradMeshMaterial2d>>());
+        assert!(app.world().contains_resource::<Assets<SdfMaterial2d>>());
+        #[cfg(feature = "pbr")]
+        {
+            assert_eq!(
+                app.world()
+                    .contains_resource::<Assets<bevy_gradmesh::GradMeshMaterial>>(),
+                expect_pbr
+            );
+            assert_eq!(
+                app.world()
+                    .contains_resource::<bevy_gradmesh::GradMeshMaterialPool>(),
+                expect_pbr
+            );
+        }
+        let _ = expect_pbr;
+    }
+
+    fn spawn_and_despawn_entities(app: &mut App, include_pbr: bool) {
+        let mesh_handle = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            meshes.add(Shape::sphere(0.5, ShapeDetail::Low).build())
+        };
+        let mat2d_handle = {
+            let mut mats = app.world_mut().resource_mut::<Assets<GradMeshMaterial2d>>();
+            mats.add(Style::opaque(Color::srgb(0.2, 0.7, 0.9)).build_2d())
+        };
+        let sdf_handle = {
+            let mut sdfs = app.world_mut().resource_mut::<Assets<SdfMaterial2d>>();
+            sdfs.add(SdfMaterial2d::disc(24.0))
+        };
+
+        let mut spawned = Vec::new();
+        spawned.push(
+            app.world_mut()
+                .spawn((Mesh2d(mesh_handle.clone()), MeshMaterial2d(mat2d_handle)))
+                .id(),
+        );
+        spawned.push(
+            app.world_mut()
+                .spawn((Mesh2d(mesh_handle.clone()), MeshMaterial2d(sdf_handle)))
+                .id(),
+        );
+
+        let batch_root = app.world_mut().spawn_empty().id();
+        spawned.push(batch_root);
+
+        // Spawn standalone batch entities via the public `render_standalone_batches` API
+        app.world_mut()
+            .run_system_once(move |mut commands: Commands, meshes: ResMut<Assets<Mesh>>| {
+                let mut recorder = bevy_gradmesh::BatchRecorder::new();
+                recorder.sphere(0.5, ShapeDetail::Low, [0.3, 0.8, 0.4, 1.0]);
+                bevy_gradmesh::render_standalone_batches(
+                    &mut recorder,
+                    &mut commands,
+                    meshes,
+                    Some(batch_root),
+                );
+            })
+            .unwrap();
+
+        #[cfg(feature = "pbr")]
+        if include_pbr {
+            let mat3d_handle = {
+                let mut mats = app
+                    .world_mut()
+                    .resource_mut::<Assets<bevy_gradmesh::GradMeshMaterial>>();
+                mats.add(Style::opaque(Color::srgb(0.9, 0.3, 0.2)).build())
+            };
+            spawned.push(
+                app.world_mut()
+                    .spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(mat3d_handle)))
+                    .id(),
+            );
+            app.world_mut()
+                .run_system_once(move |mut commands: Commands, meshes: ResMut<Assets<Mesh>>| {
+                    let mut recorder = bevy_gradmesh::BatchRecorder::new();
+                    recorder.sphere(0.5, ShapeDetail::Low, [0.9, 0.4, 0.2, 1.0]);
+                    recorder.render_batches(&mut commands, meshes, Some(batch_root));
+                })
+                .unwrap();
+        }
+        let _ = include_pbr;
+
+        app.update();
+        for e in spawned {
+            app.world_mut().despawn(e);
+        }
+        app.update();
+    }
+
+    #[test]
+    fn bare_app_runs_without_asset_plugin_or_time() {
+        let mut app = App::new();
+        app.add_plugins(GradMeshPlugin);
+        app.finish();
+        app.cleanup();
+        assert_headless_assets_and_resources(&app, true);
+        spawn_and_despawn_entities(&mut app, true);
+    }
+
+    #[test]
+    fn minimal_plugins_without_asset_plugin() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, GradMeshPlugin));
+        app.finish();
+        app.cleanup();
+        assert_headless_assets_and_resources(&app, true);
+        spawn_and_despawn_entities(&mut app, true);
+    }
+
+    #[test]
+    fn minimal_plugins_with_asset_plugin() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), GradMeshPlugin));
+        app.finish();
+        app.cleanup();
+        assert_headless_assets_and_resources(&app, true);
+        spawn_and_despawn_entities(&mut app, true);
+    }
+
+    #[test]
+    fn default_plugins_without_wgpu_backends_initializes_all_assets() {
+        let mut app = headless_app(GradMeshPlugin);
+        assert_headless_assets_and_resources(&app, true);
+        spawn_and_despawn_entities(&mut app, true);
+    }
+
+    #[test]
+    fn pre_populated_mesh_assets_are_preserved() {
+        let mut app = App::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let pre_handle = meshes.add(Shape::cuboid(Vec3::ONE, 0.0, ShapeDetail::Low).build());
+        app.insert_resource(meshes);
+
+        app.add_plugins(GradMeshPlugin);
+        app.finish();
+        app.cleanup();
+        app.update();
+
+        let store = app.world().resource::<Assets<Mesh>>();
+        assert!(
+            store.get(&pre_handle).is_some(),
+            "pre-populated Assets<Mesh> handle must not be overwritten"
+        );
+    }
+
+    #[test]
+    fn all_public_plugins_are_idempotent() {
+        let mut app = App::new();
+        app.add_plugins((
+            GradMeshMobilePlugin,
+            GradMeshMobilePlugin,
+            GradMeshPlugin,
+            GradMeshPlugin,
+            GradMesh2dPlugin,
+            GradMesh2dPlugin,
+            SdfMaterial2dPlugin,
+            SdfMaterial2dPlugin,
+            StandaloneRenderPlugin,
+            StandaloneRenderPlugin,
+        ));
+        #[cfg(feature = "pbr")]
+        app.add_plugins((
+            bevy_gradmesh::InstancedRenderPlugin,
+            bevy_gradmesh::InstancedRenderPlugin,
+        ));
+        app.finish();
+        app.cleanup();
+        assert_headless_assets_and_resources(&app, true);
+        spawn_and_despawn_entities(&mut app, true);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn random_plugin_order_and_duplicate_registration_succeeds_headlessly(
+            steps in prop::collection::vec(0u8..6, 1..12),
+            pre_seed_mesh in any::<bool>(),
+        ) {
+            let mut app = App::new();
+            let pre_handle = if pre_seed_mesh {
+                let mut meshes = Assets::<Mesh>::default();
+                let h = meshes.add(Shape::sphere(0.25, ShapeDetail::Low).build());
+                app.insert_resource(meshes);
+                Some(h)
+            } else {
+                None
+            };
+
+            let mut added_full = false;
+            let mut added_common = false;
+            for step in steps {
+                match step {
+                    0 => {
+                        app.add_plugins(GradMeshPlugin);
+                        added_full = true;
+                        added_common = true;
+                    }
+                    1 => {
+                        app.add_plugins(GradMeshMobilePlugin);
+                        added_common = true;
+                    }
+                    2 => {
+                        app.add_plugins(GradMesh2dPlugin);
+                    }
+                    3 => {
+                        app.add_plugins(SdfMaterial2dPlugin);
+                    }
+                    4 => {
+                        app.add_plugins(StandaloneRenderPlugin);
+                    }
+                    _ => {
+                        #[cfg(feature = "pbr")]
+                        app.add_plugins(bevy_gradmesh::InstancedRenderPlugin);
+                    }
+                }
+            }
+            app.finish();
+            app.cleanup();
+            app.update();
+
+            if let Some(h) = pre_handle {
+                prop_assert!(app.world().resource::<Assets<Mesh>>().get(&h).is_some());
+            }
+            if added_common {
+                prop_assert!(app.world().contains_resource::<MeshCache>());
+                prop_assert!(app.world().contains_resource::<Assets<Mesh>>());
+                prop_assert!(app.world().contains_resource::<Assets<GradMeshMaterial2d>>());
+                prop_assert!(app.world().contains_resource::<Assets<SdfMaterial2d>>());
+            }
+            #[cfg(feature = "pbr")]
+            if added_full {
+                prop_assert!(
+                    app.world()
+                        .contains_resource::<Assets<bevy_gradmesh::GradMeshMaterial>>()
+                );
+            }
+            let _ = added_full;
+        }
+    }
+}

@@ -411,19 +411,36 @@ fn parse_transforms(batch_data: &InstancedBatchData) -> Vec<culling::InstanceTra
 
 // --- Plugin ---
 
+#[derive(Resource)]
+struct InstancedRenderRegistered;
+
 /// Plugin that wires the GPU instanced pipeline into Bevy's render graph.
 pub struct InstancedRenderPlugin;
 
 impl Plugin for InstancedRenderPlugin {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, app: &mut App) {
-        // Extract batch data from main world to render world
-        app.add_plugins(ExtractComponentPlugin::<InstancedBatchData>::default());
+        if app.world().contains_resource::<InstancedRenderRegistered>() {
+            return;
+        }
+        app.insert_resource(InstancedRenderRegistered);
+
         if !app.is_plugin_added::<crate::render_pipeline::InstancedStatsPlugin>() {
             app.add_plugins(crate::render_pipeline::InstancedStatsPlugin);
         }
 
-        // Without a render sub-app (a headless app or a test) there is nothing to draw with,
-        // so only the main-world side above is registered.
+        // Without a render sub-app (a headless app or a test), skip
+        // `ExtractComponentPlugin` (which attaches a render-world removal observer)
+        // and render-graph setup.
+        if !crate::app_support::has_render_app(app) {
+            return;
+        }
+
+        app.add_plugins(ExtractComponentPlugin::<InstancedBatchData>::default());
+
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

@@ -575,6 +575,9 @@ fn parse_transforms(batch_data: &StandaloneBatchData) -> Vec<culling::InstanceTr
 
 // --- Plugin ---
 
+#[derive(Resource)]
+struct StandaloneRenderRegistered;
+
 /// Plugin that wires the standalone GPU instanced pipeline into Bevy's render graph.
 ///
 /// This bypasses Bevy's PBR system entirely, using a simple vertex+fragment shader
@@ -583,16 +586,35 @@ fn parse_transforms(batch_data: &StandaloneBatchData) -> Vec<culling::InstanceTr
 pub struct StandaloneRenderPlugin;
 
 impl Plugin for StandaloneRenderPlugin {
-    fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "shader/standalone.wesl");
+    fn is_unique(&self) -> bool {
+        false
+    }
 
-        app.add_plugins(ExtractComponentPlugin::<StandaloneBatchData>::default());
+    fn build(&self, app: &mut App) {
+        if app
+            .world()
+            .contains_resource::<StandaloneRenderRegistered>()
+        {
+            return;
+        }
+        app.insert_resource(StandaloneRenderRegistered);
+
         if !app.is_plugin_added::<crate::render_pipeline::InstancedStatsPlugin>() {
             app.add_plugins(crate::render_pipeline::InstancedStatsPlugin);
         }
 
-        // Without a render sub-app (a headless app or a test) there is nothing to draw with,
-        // so only the main-world side above is registered.
+        // Without a render sub-app (a headless app or a test), skip shader embedding,
+        // `ExtractComponentPlugin` (which attaches a render-world removal observer),
+        // and render-graph setup.
+        if !crate::app_support::has_render_app(app) {
+            return;
+        }
+
+        if crate::app_support::has_embedded_registry(app) {
+            bevy::asset::embedded_asset!(app, "shader/standalone.wesl");
+        }
+        app.add_plugins(ExtractComponentPlugin::<StandaloneBatchData>::default());
+
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

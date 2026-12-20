@@ -124,3 +124,35 @@ pub use style::{
     BlendMode, ColorMode, ColorRamp, Dash, DashType, DirectionSpace, MAX_RAMP_STOPS, Noise, Rim,
     ShapeType, Stripes, Style,
 };
+
+/// Internal leaf helpers for headless-safe and idempotent Bevy `App` setup.
+pub(crate) mod app_support {
+    use bevy::app::App;
+    use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+    use bevy::asset::{Asset, AssetApp, AssetServer, Assets};
+    use bevy::render::RenderApp;
+
+    /// Ensures `Assets<A>` exists without overwriting a pre-populated store.
+    ///
+    /// - If `Assets<A>` is already registered, leaves it untouched.
+    /// - Otherwise, if `AssetServer` is present, calls `app.init_asset::<A>()`.
+    /// - Otherwise, initializes a bare `Assets<A>` resource with no I/O or threads.
+    pub(crate) fn ensure_asset<A: Asset>(app: &mut App) {
+        if app.world().contains_resource::<Assets<A>>() {
+            return;
+        }
+        if app.world().contains_resource::<AssetServer>() {
+            app.init_asset::<A>();
+        } else {
+            app.init_resource::<Assets<A>>();
+        }
+    }
+
+    pub(crate) fn has_render_app(app: &App) -> bool {
+        app.get_sub_app(RenderApp).is_some()
+    }
+
+    pub(crate) fn has_embedded_registry(app: &App) -> bool {
+        app.world().contains_resource::<EmbeddedAssetRegistry>()
+    }
+}

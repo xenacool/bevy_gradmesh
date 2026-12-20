@@ -115,14 +115,32 @@ impl Material2d for GradMeshMaterial2d {
 /// Bevy's 2D mesh renderer is present. Add it manually for apps that add
 /// `GradMeshPlugin` before the render plugins or that only use 2D. It is safe to
 /// add alongside `GradMeshPlugin`.
+#[derive(bevy::ecs::resource::Resource)]
+struct GradMesh2dRegistered;
+
 pub struct GradMesh2dPlugin;
 
 impl Plugin for GradMesh2dPlugin {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, app: &mut App) {
+        if app.world().contains_resource::<GradMesh2dRegistered>() {
+            return;
+        }
+        app.insert_resource(GradMesh2dRegistered);
+
+        if !crate::app_support::has_render_app(app) {
+            crate::app_support::ensure_asset::<GradMeshMaterial2d>(app);
+            return;
+        }
         if app.is_plugin_added::<Material2dPlugin<GradMeshMaterial2d>>() {
             return;
         }
-        bevy::asset::embedded_asset!(app, "shader/gradmesh2d.wesl");
+        if crate::app_support::has_embedded_registry(app) {
+            bevy::asset::embedded_asset!(app, "shader/gradmesh2d.wesl");
+        }
         app.add_plugins(Material2dPlugin::<GradMeshMaterial2d>::default());
     }
 }
