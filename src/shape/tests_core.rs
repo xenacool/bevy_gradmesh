@@ -737,8 +737,8 @@ mod tests {
             Vec2::new(0.0, 0.0),
             Vec2::new(2.0, 0.0),
             Vec2::new(2.0, 2.0),
-            Vec2::new(0.0, 2.0),
             Vec2::new(1.0, 3.0),
+            Vec2::new(0.0, 2.0),
         ];
         let mesh = Shape::arbitrary_polygon(vertices, ShapeDetail::Medium).build();
         let vertex_count = mesh.count_vertices();
