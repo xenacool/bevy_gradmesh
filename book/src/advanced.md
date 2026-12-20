@@ -83,6 +83,34 @@ fn collider_data(shape: &Shape) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
 }
 ```
 
+## Headless & Idempotent Plugins
+
+All public plugins (`GradMeshPlugin`, `GradMeshMobilePlugin`, `GradMesh2dPlugin`,
+`SdfMaterial2dPlugin`, `StandaloneRenderPlugin`, and `InstancedRenderPlugin`)
+are safe to register in headless apps and safe to register more than once:
+
+- **Bare `App::new()` and `MinimalPlugins`:** When no `RenderApp` is present,
+  GPU shader embedding, material render pipelines, and render-world extractors
+  are skipped while `Assets<Mesh>`, `Assets<GradMeshMaterial2d>`,
+  `Assets<SdfMaterial2d>`, `Assets<GradMeshMaterial>` (with `feature = "pbr"`),
+  `MeshCache`, `InstancedStats`, `Deformation`, and `GradMeshMaterialPool` are
+  still initialized with zero threads or disk I/O.
+- **Asset preservation:** Pre-populated `Assets<T>` resources are kept intact
+  rather than overwritten during plugin registration.
+- **Idempotent registration:** Adding a plugin twice (for example from a library
+  crate and an application crate) is a no-op on the second registration.
+
+```rust
+# use bevy::prelude::*;
+# use bevy_gradmesh::GradMeshPlugin;
+# fn main() {
+let mut app = App::new();
+app.add_plugins(GradMeshPlugin);
+app.add_plugins(GradMeshPlugin); // safe duplicate registration
+app.update();
+# }
+```
+
 ## Performance Tuning
 
 1. **Use batched mode** for large numbers of similar shapes
