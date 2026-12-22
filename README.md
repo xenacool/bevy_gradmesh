@@ -9,13 +9,13 @@
 
 Procedural shapes, mesh generation and gradient materials for [Bevy](https://bevyengine.org/).
 
-BevyGradmesh provides a clean API for generating procedural 2D3D primitives with proper geometry, detail levels, and gradient shading inspired by Freya Holmér's work.
+BevyGradmesh generates procedural 2D and 3D primitives with normals, UVs, configurable detail levels, and gradient shading inspired by Freya Holmér's work.
 
 ## Quick Start
 
 ```toml
 [dependencies]
-bevy_gradmesh = "0.3"
+bevy_gradmesh = "0.4"
 ```
 
 ```rust

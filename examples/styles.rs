@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy_gradmesh::{
     BlendMode, Dash, GradMeshMaterial, GradMeshPlugin, MixSpace, Shape, ShapeDetail, ShapeType,
-    Style, opaque,
+    Style,
 };
 use common::screenshot::AutoScreenshotPlugin;
 
@@ -92,15 +92,15 @@ fn setup(
     let backdrop = meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(28.0)));
     commands.spawn((
         Mesh3d(backdrop),
-        MeshMaterial3d(materials.add(opaque(0.17, 0.16, 0.22))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.17, 0.16, 0.22)).build())),
         Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
     ));
 
     // Blend modes only show against something to blend with, so each of them sits on a slab
     // that is light on one half and dark on the other.
     let light_half = meshes.add(Cuboid::new(1.3, 0.04, 2.2));
-    let light_mat = materials.add(opaque(0.92, 0.90, 0.84));
-    let dark_mat = materials.add(opaque(0.05, 0.05, 0.08));
+    let light_mat = materials.add(Style::opaque(Color::srgb(0.92, 0.90, 0.84)).build());
+    let dark_mat = materials.add(Style::opaque(Color::srgb(0.05, 0.05, 0.08)).build());
 
     // Pre-built meshes for varied shapes
     let sphere = meshes.add(Shape::sphere(0.55, ShapeDetail::High).build());

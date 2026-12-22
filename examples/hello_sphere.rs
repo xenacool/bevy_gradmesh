@@ -9,9 +9,7 @@ mod common;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{
-    GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, dual_directional, opaque,
-};
+use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style};
 use common::screenshot::AutoScreenshotPlugin;
 
 /// Run this example. Called by the WASM runner.
@@ -78,17 +76,18 @@ fn setup(
     let floor = meshes.add(Shape::cylinder(2.6, 0.06, ShapeDetail::Medium).build());
     commands.spawn((
         Mesh3d(floor),
-        MeshMaterial3d(materials.add(opaque(0.14, 0.16, 0.21))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.14, 0.16, 0.21)).build())),
         Transform::from_xyz(0.0, -1.25, 0.0),
     ));
 
     // Your first shape: a procedural sphere with a dual-directional gradient.
     let sphere = Shape::sphere(1.0, ShapeDetail::Medium).build();
-    let material = dual_directional(
-        [0.6, 0.4, 0.3],
-        [0.96, 0.8, 0.69],
-        [0.0, 1.0, 0.0],
-    );
+    let material = Style::dual_directional(
+        Color::srgb(0.6, 0.4, 0.3),
+        Color::srgb(0.96, 0.8, 0.69),
+        Vec3::Y,
+    )
+    .build();
     commands.spawn((
         Mesh3d(meshes.add(sphere)),
         MeshMaterial3d(materials.add(material)),

@@ -3,44 +3,32 @@ use super::*;
 #[cfg(test)]
 mod conversion_tests {
     use super::*;
-    use crate::material::{GradMeshUniformBuffer, Vec4, presets};
+    use crate::material::Vec4;
 
     #[test]
-    fn a_style_converts_to_the_uniforms_of_the_matching_preset() {
+    fn style_build_uniforms_encodes_opaque_and_radial_modes() {
         let colour = Color::srgb(0.2, 0.4, 0.6);
-        let opaque = GradMeshUniformBuffer::from(&Style::opaque(colour));
-        let preset = presets::opaque(0.2, 0.4, 0.6);
-        assert_eq!(opaque.color, preset.color);
-        assert_eq!(opaque.flags, preset.flags);
+        let opaque = Style::opaque(colour).build_uniforms();
+        assert_eq!(opaque.color, Vec4::new(0.2, 0.4, 0.6, 1.0));
+        assert_eq!(opaque.flags, Vec4::new(0.0, 0.0, 0.0, 0.0));
 
-        let radial = GradMeshUniformBuffer::from(&Style::dual_radial(
+        let radial = Style::dual_radial(
             Color::srgb(0.1, 0.2, 0.3),
             Color::srgb(0.9, 0.8, 0.7),
-        ));
+        )
+        .build_uniforms();
         assert_eq!(radial.flags.x, 2.0, "dual radial colour mode");
         assert_eq!(radial.secondary_color, Vec4::new(0.9, 0.8, 0.7, 1.0));
     }
 
-    #[test]
-    fn the_conversion_is_build_uniforms() {
-        let style = Style::dual_directional(Color::srgb(1.0, 0.0, 0.0), Color::WHITE, Vec3::X)
-            .with_dash(Dash::fixed(6, 0.3));
-        let converted = GradMeshUniformBuffer::from(&style);
-        let built = style.build_uniforms();
-        assert_eq!(converted.color, built.color);
-        assert_eq!(converted.direction, built.direction);
-        assert_eq!(converted.flags, built.flags);
-        assert_eq!(converted.dash, built.dash);
-    }
-
     #[cfg(feature = "pbr")]
     #[test]
-    fn a_style_converts_to_the_pbr_material_it_builds() {
+    fn style_build_matches_build_uniforms() {
         let style = Style::transparent(Color::srgba(0.3, 0.6, 0.9, 0.5));
-        let material = GradMeshMaterial::from(&style);
+        let uniforms = style.build_uniforms();
         let built = style.build();
-        assert_eq!(material.extension.uniforms.color, built.extension.uniforms.color);
-        assert_eq!(material.base.alpha_mode, built.base.alpha_mode);
+        assert_eq!(built.extension.uniforms.color, uniforms.color);
+        assert_eq!(built.base.alpha_mode, AlphaMode::Blend);
     }
 }
 

@@ -18,6 +18,7 @@
 use bevy::math::{Mat4, Quat, Vec3};
 use bevy::render::mesh::Mesh;
 use bevy::render::render_resource::ShaderType;
+use bevy::transform::components::Transform;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -25,7 +26,7 @@ use crate::RenderState;
 use crate::appearance::AppearanceSnapshot;
 use crate::material::{GradMeshUniformBuffer, Vec4};
 use crate::mix_space::MixSpace;
-use crate::shape::{Shape, ShapeDetail};
+use crate::shape::Shape;
 use crate::style::{BlendMode, ColorMode, Dash, DashType, Style};
 use bevy::color::ColorToComponents;
 use bevy::prelude::Color;
@@ -401,20 +402,17 @@ fn mesh_id_for(cache: &mut RecorderMeshCache, shape: &Shape) -> u64 {
 fn place_instance(
     batches: &mut HashMap<BatchKey, Batch>,
     mesh_cache: &mut RecorderMeshCache,
-    shape: &Shape,
-    render_state: RenderState,
-    transform: InstanceTransform,
-    properties: InstanceProperties,
+    record: &InstanceRecord,
 ) {
     let key = BatchKey {
-        mesh_id: mesh_id_for(mesh_cache, shape),
-        blend_mode: BatchRecorder::blend_mode_from_flags(properties.flags),
-        render_state,
+        mesh_id: mesh_id_for(mesh_cache, &record.shape),
+        blend_mode: BatchRecorder::blend_mode_from_flags(record.properties.flags),
+        render_state: record.render_state,
     };
     let batch = batches
         .entry(key)
-        .or_insert_with(|| Batch::new(mesh_cache[shape].1.clone()));
-    batch.push(transform, properties);
+        .or_insert_with(|| Batch::new(mesh_cache[&record.shape].1.clone()));
+    batch.push(record.transform, record.properties);
 }
 
 /// One instance to group: what to draw, where, and how.
@@ -435,14 +433,7 @@ pub fn group_instances(instances: &[InstanceRecord]) -> Vec<(BatchKey, Batch)> {
     let mut batches = HashMap::new();
     let mut mesh_cache = RecorderMeshCache::new();
     for instance in instances {
-        place_instance(
-            &mut batches,
-            &mut mesh_cache,
-            &instance.shape,
-            instance.render_state,
-            instance.transform,
-            instance.properties,
-        );
+        place_instance(&mut batches, &mut mesh_cache, instance);
     }
     batches.into_iter().collect()
 }
@@ -459,8 +450,11 @@ pub fn group_instances(instances: &[InstanceRecord]) -> Vec<(BatchKey, Batch)> {
 /// ```ignore
 /// let mut recorder = BatchRecorder::new();
 /// recorder.begin();
-/// recorder.sphere(Vec3::ZERO, 0.5, ShapeDetail::Medium, imm_opaque(1.0, 0.0, 0.0));
-/// recorder.sphere(Vec3::X, 0.5, ShapeDetail::Medium, imm_opaque(1.0, 0.0, 0.0));
+/// let sphere = Shape::sphere(0.5, ShapeDetail::Medium);
+/// recorder.set_position(Vec3::ZERO);
+/// recorder.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
+/// recorder.set_position(Vec3::X);
+/// recorder.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
 /// // Both spheres share a batch -> 1 draw call instead of 2.
 /// let batches = recorder.end();
 /// ```
@@ -569,14 +563,12 @@ impl BatchRecorder {
 
     /// Add an instance with the given shape and properties to the current batch.
     pub fn add_instance(&mut self, shape: &Shape, properties: InstanceProperties) {
-        self.add_instance_with_state(
-            shape,
-            properties,
-            self.position,
-            self.rotation,
-            self.scale,
-            self.render_state,
-        );
+        let transform = Transform {
+            translation: self.position,
+            rotation: self.rotation,
+            scale: self.scale,
+        };
+        self.add_instance_with_state(shape, properties, transform, self.render_state);
     }
 
     /// Add an instance with explicit transform and render state without mutating
@@ -585,17 +577,16 @@ impl BatchRecorder {
         &mut self,
         shape: &Shape,
         mut properties: InstanceProperties,
-        position: Vec3,
-        rotation: Quat,
-        scale: Vec3,
+        transform: Transform,
         render_state: RenderState,
     ) {
-        let transform = InstanceTransform::from_trs(position, rotation, scale);
+        let instance_transform =
+            InstanceTransform::from_trs(transform.translation, transform.rotation, transform.scale);
 
         // Gradients span the instance: carry its half-extent (world units) to the shader in
         // `direction.w`, which is zero for every recorder style and otherwise unused.
         if properties.flags.x > 0.5 {
-            let half = (shape.bounds().half_extents() * scale.abs()).max_element();
+            let half = (shape.bounds().half_extents() * transform.scale.abs()).max_element();
             properties.direction.w = half.max(1e-4);
         }
 
@@ -609,14 +600,13 @@ impl BatchRecorder {
         properties.appearance = appearance.to_vec4();
         self.pending_appearance = AppearanceSnapshot::static_appearance();
 
-        place_instance(
-            &mut self.batches,
-            &mut self.mesh_cache,
-            shape,
+        let record = InstanceRecord {
+            shape: shape.clone(),
             render_state,
-            transform,
+            transform: instance_transform,
             properties,
-        );
+        };
+        place_instance(&mut self.batches, &mut self.mesh_cache, &record);
     }
 
     fn blend_mode_from_flags(flags: Vec4) -> BlendMode {
@@ -637,9 +627,8 @@ impl BatchRecorder {
         }
     }
 
-    /// Draw a sphere.
-    pub fn sphere(&mut self, radius: f32, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::sphere(radius, detail);
+    /// Draw any [`Shape`] with a solid RGBA colour at the current cursor transform.
+    pub fn draw(&mut self, shape: &Shape, color: [f32; 4]) {
         let props = InstanceProperties::from_style(
             color,
             color,
@@ -649,248 +638,22 @@ impl BatchRecorder {
             MixSpace::default(),
             None,
         );
-        self.add_instance(&shape, props);
+        self.add_instance(shape, props);
     }
 
-    /// Draw a cuboid.
-    pub fn cuboid(&mut self, size: Vec3, roundness: f32, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::cuboid(size, roundness, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a cylinder.
-    pub fn cylinder(&mut self, radius: f32, height: f32, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::cylinder(radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a cone.
-    pub fn cone(&mut self, radius: f32, height: f32, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::cone(radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a capsule.
-    pub fn capsule(&mut self, radius: f32, height: f32, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::capsule(radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a torus.
-    pub fn torus(
-        &mut self,
-        radius: f32,
-        thickness: f32,
-        start_angle: f32,
-        span: f32,
-        _detail: ShapeDetail,
-        color: [f32; 4],
-    ) {
-        let shape = Shape::torus(radius, thickness, start_angle, span, _detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a pyramid.
-    pub fn pyramid(
-        &mut self,
-        sides: u32,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) {
-        let shape = Shape::pyramid(sides, radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a hemisphere.
-    pub fn hemisphere(&mut self, radius: f32, capped: bool, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::hemisphere(radius, capped, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw an ellipsoid.
-    pub fn ellipsoid(&mut self, size: Vec3, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::ellipsoid(size, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a regular prism.
-    pub fn regular_prism(
-        &mut self,
-        sides: u32,
-        radius: f32,
-        height: f32,
-        roundness: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) {
-        let shape = Shape::regular_prism(sides, radius, height, roundness, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    // --- Dual-directional variants ---
-
-    /// Draw a sphere with dual-directional gradient shading.
-    pub fn sphere_dual_directional(
-        &mut self,
-        radius: f32,
-        detail: ShapeDetail,
-        dark: [f32; 3],
-        light: [f32; 3],
-        direction: [f32; 3],
-        space: MixSpace,
-    ) {
-        let shape = Shape::sphere(radius, detail);
-        let dir = Vec3::new(direction[0], direction[1], direction[2]).normalize();
-        let props = InstanceProperties::from_style(
-            [dark[0], dark[1], dark[2], 1.0],
-            [light[0], light[1], light[2], 1.0],
-            [dir.x, dir.y, dir.z, 0.0],
-            ColorMode::DualDirectional,
-            BlendMode::Opaque,
-            space,
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a cuboid with dual-directional gradient shading.
-    pub fn cuboid_dual_directional(
-        &mut self,
-        size: Vec3,
-        roundness: f32,
-        detail: ShapeDetail,
-        dark: [f32; 3],
-        light: [f32; 3],
-        direction: [f32; 3],
-        space: MixSpace,
-    ) {
-        let shape = Shape::cuboid(size, roundness, detail);
-        let dir = Vec3::new(direction[0], direction[1], direction[2]).normalize();
-        let props = InstanceProperties::from_style(
-            [dark[0], dark[1], dark[2], 1.0],
-            [light[0], light[1], light[2], 1.0],
-            [dir.x, dir.y, dir.z, 0.0],
-            ColorMode::DualDirectional,
-            BlendMode::Opaque,
-            space,
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    // --- Transparent variants ---
-
-    /// Draw a sphere with transparency.
-    pub fn sphere_transparent(&mut self, radius: f32, detail: ShapeDetail, color: [f32; 4]) {
-        let shape = Shape::sphere(radius, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Transparent,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
-    }
-
-    /// Draw a sphere with additive blending.
-    pub fn sphere_additive(&mut self, radius: f32, detail: ShapeDetail, color: [f32; 3]) {
-        let shape = Shape::sphere(radius, detail);
-        let props = InstanceProperties::from_style(
-            [color[0], color[1], color[2], 1.0],
-            [color[0], color[1], color[2], 1.0],
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Additive,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(&shape, props);
+    /// Draw any [`Shape`] using a [`crate::Style`] at the current cursor transform.
+    pub fn draw_styled(&mut self, shape: &Shape, style: &crate::Style) {
+        let u = style.build_uniforms();
+        let props = InstanceProperties {
+            color: u.color,
+            secondary_color: u.secondary_color,
+            direction: u.direction,
+            flags: u.flags,
+            dash: u.dash,
+            deformation: Vec4::default(),
+            appearance: Vec4::default(),
+        };
+        self.add_instance(shape, props);
     }
 
     /// Iterates over all non-empty recorded batches.
@@ -1043,13 +806,14 @@ mod tests {
     #[test]
     fn recorder_groups_same_shape() {
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, crate::shape::ShapeDetail::Medium);
         rec.begin();
         rec.set_position(Vec3::ZERO);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         rec.set_position(Vec3::X);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         rec.set_position(Vec3::Y);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         let batches = rec.end();
         assert_eq!(batches.len(), 1);
         assert_eq!(batches.values().next().unwrap().count, 3);
@@ -1058,11 +822,13 @@ mod tests {
     #[test]
     fn recorder_separates_different_blend_modes() {
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, crate::shape::ShapeDetail::Medium);
+        let trans = crate::Style::transparent(bevy::color::Color::srgba(1.0, 0.0, 0.0, 0.5));
         rec.begin();
         rec.set_position(Vec3::ZERO);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         rec.set_position(Vec3::X);
-        rec.sphere_transparent(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 0.5]);
+        rec.draw_styled(&sphere, &trans);
         let batches = rec.end();
         assert_eq!(batches.len(), 2);
     }
@@ -1167,9 +933,10 @@ mod tests {
     #[test]
     fn recorder_dirty_batch_count() {
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, crate::shape::ShapeDetail::Medium);
         rec.begin();
         rec.set_position(Vec3::ZERO);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(rec.dirty_batch_count(), 1);
         for batch in rec.batches.values_mut() {
             batch.acknowledge_changes();
@@ -1180,11 +947,13 @@ mod tests {
     #[test]
     fn recorder_acknowledge_all() {
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, crate::shape::ShapeDetail::Medium);
+        let trans = crate::Style::transparent(bevy::color::Color::srgba(1.0, 0.0, 0.0, 0.5));
         rec.begin();
         rec.set_position(Vec3::ZERO);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         rec.set_position(Vec3::X);
-        rec.sphere_transparent(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 0.5]);
+        rec.draw_styled(&sphere, &trans);
         assert_eq!(rec.dirty_batch_count(), 2);
         rec.acknowledge_all();
         assert_eq!(rec.dirty_batch_count(), 0);
@@ -1213,7 +982,7 @@ mod grouping_tests {
             .iter()
             .enumerate()
             .map(|(i, &(shape, blend, layer))| InstanceRecord {
-                shape: Shape::sphere(0.5 + shape as f32, ShapeDetail::Low),
+                shape: Shape::sphere(0.5 + shape as f32, crate::shape::ShapeDetail::Low),
                 render_state: RenderState {
                     layer,
                     ..RenderState::default()
@@ -1282,13 +1051,14 @@ mod grouping_tests {
             DeformationParams::none(), // verifies pending_deformation resets after each instance
         ];
 
+        let sphere = Shape::sphere(0.5, ShapeDetail::Low);
         recorder.begin();
         for (i, deform) in expected.iter().enumerate() {
             recorder.set_position(Vec3::new(i as f32, 0.0, 0.0));
             if i < 4 {
                 recorder.set_deformation(*deform);
             }
-            recorder.sphere(0.5, ShapeDetail::Low, [1.0, 0.5, 0.25, 1.0]);
+            recorder.draw(&sphere, [1.0, 0.5, 0.25, 1.0]);
         }
         recorder.end();
 

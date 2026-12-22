@@ -32,7 +32,7 @@ functions, so it needs the `pbr` feature.
 
 `StandaloneRenderPlugin` draws the same batches without `bevy_pbr`: it uses its
 own camera bind group and pipeline, and finds meshes through `MeshAllocator`.
-There is no lighting, no alpha blending and no culling. It is the path to use on
+It omits lighting, alpha blending, and culling. It is the path to use on
 GPUs where the PBR pipeline is a problem (it was verified on a Mali-G715 with
 Bevy's `PbrPlugin` disabled).
 
@@ -109,7 +109,7 @@ the pattern fits the outline:
 
 `examples/sdf_dash_gallery.rs` shows every mode on discs, an ellipse, rounded
 rectangles and a partial arc. Two things to know: on an eccentric ellipse dashes
-are spaced by angle, not by arc length, and at a sharp rectangle corner the
+are spaced by angle (ignoring arc length), and at a sharp rectangle corner the
 dashes meet in a mitre. `Transform` scale must be `SdfMaterial2d::quad_scale()`.
 
 *Discs, ellipses, rounded rectangles, rims, animated arcs, polygons and stars on one shared quad. Run `cargo run --example sdf_2d` to reproduce it.*
@@ -125,7 +125,7 @@ The crate has a `pbr` cargo feature that is on by default. It gates `material.rs
 For a PBR-free app, switch default features off and add the mobile plugin:
 
 ```toml
-bevy_gradmesh = { version = "0.3", default-features = false }
+bevy_gradmesh = { version = "0.4", default-features = false }
 ```
 
 ```rust

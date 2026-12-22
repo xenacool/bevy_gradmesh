@@ -9,7 +9,9 @@ mod common;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{GradMeshHandle, GradMeshMaterial, GradMeshPlugin, RetainedWorld, ShapeDetail};
+use bevy_gradmesh::{
+    GradMeshHandle, GradMeshMaterial, GradMeshPlugin, RetainedWorld, Shape, ShapeDetail, Style,
+};
 use common::screenshot::AutoScreenshotPlugin;
 
 
@@ -99,7 +101,7 @@ fn setup(
     let ground = meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(22.0)));
     commands.spawn((
         Mesh3d(ground),
-        MeshMaterial3d(materials.add(bevy_gradmesh::opaque(0.2, 0.19, 0.26))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.2, 0.19, 0.26)).build())),
         Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
     ));
 
@@ -111,12 +113,9 @@ fn setup(
     let mut world = RetainedWorld::new();
 
     // Central pulsing sphere
-    let center = world.sphere(
-        &mut commands,
-        &mut meshes,
-        Vec3::new(0.0, 0.9, 0.0),
-        0.7,
-        ShapeDetail::High,
+    let center = world.spawn(
+        Shape::sphere(0.7, ShapeDetail::High),
+        Transform::from_xyz(0.0, 0.9, 0.0),
         [1.0, 0.82, 0.5, 1.0],
     );
 
@@ -126,12 +125,9 @@ fn setup(
     for i in 0..sphere_count {
         let hue = i as f32 / sphere_count as f32;
         let color = hsl_to_rgb(hue, 0.7, 0.78);
-        let handle = world.sphere(
-            &mut commands,
-            &mut meshes,
-            Vec3::ZERO,
-            0.3,
-            ShapeDetail::Medium,
+        let handle = world.spawn(
+            Shape::sphere(0.3, ShapeDetail::Medium),
+            Transform::IDENTITY,
             [color[0], color[1], color[2], 1.0],
         );
         spheres.push(handle);
@@ -167,21 +163,16 @@ fn update_retained_shapes(
         let z = angle.sin() * radius;
         let y = 0.9 + (t + i as f32 * 0.5).sin() * 0.4;
 
-        scene.world.set_transform(
-            *handle,
-            Vec3::new(x, y, z),
-            Quat::IDENTITY,
-            Vec3::ONE,
-        );
+        scene
+            .world
+            .set_transform(*handle, Transform::from_xyz(x, y, z));
     }
 
     // Pulsing center
     let scale = 1.0 + t.sin() * 0.3;
     scene.world.set_transform(
         center,
-        Vec3::new(0.0, 0.9, 0.0),
-        Quat::IDENTITY,
-        Vec3::splat(scale),
+        Transform::from_xyz(0.0, 0.9, 0.0).with_scale(Vec3::splat(scale)),
     );
 
     // Flush retained world to batches

@@ -77,11 +77,20 @@ impl Shape {
             }
         }
         let extruded = Self::extruded_polygon(profile, w, 0.0, ShapeDetail::Medium);
-        Self::compound(vec![ShapePart::new(extruded).with_transform(
-            Transform::from_rotation(bevy::math::Quat::from_rotation_y(
-                std::f32::consts::FRAC_PI_2,
-            )),
-        )])
+        Self {
+            kind: ShapeKind::Compound {
+                parts: vec![CompoundPart {
+                    kind: extruded.kind,
+                    detail: extruded.detail,
+                    transform: Transform::from_rotation(bevy::math::Quat::from_rotation_y(
+                        std::f32::consts::FRAC_PI_2,
+                    )),
+                    tint: None,
+                    anchor: Anchor::Original,
+                }],
+            },
+            detail: ShapeDetail::default(),
+        }
     }
 
     /// Creates a beveled 3D ramp spanning `width` (X), `height` (Y), and `depth` (Z)
@@ -102,11 +111,20 @@ impl Shape {
             0.0
         };
         let extruded = Self::extruded_polygon(profile, w, b, ShapeDetail::Medium);
-        Self::compound(vec![ShapePart::new(extruded).with_transform(
-            Transform::from_rotation(bevy::math::Quat::from_rotation_y(
-                std::f32::consts::FRAC_PI_2,
-            )),
-        )])
+        Self {
+            kind: ShapeKind::Compound {
+                parts: vec![CompoundPart {
+                    kind: extruded.kind,
+                    detail: extruded.detail,
+                    transform: Transform::from_rotation(bevy::math::Quat::from_rotation_y(
+                        std::f32::consts::FRAC_PI_2,
+                    )),
+                    tint: None,
+                    anchor: Anchor::Original,
+                }],
+            },
+            detail: ShapeDetail::default(),
+        }
     }
 
     /// Creates a 3D wall of dimensions `width` (X), `height` (Y), and `thickness` (Z)
@@ -597,18 +615,6 @@ impl Shape {
         }
     }
 
-    /// Merges `parts` into one mesh (one draw call).
-    ///
-    /// Each part is built, moved by its transform and tinted with its optional
-    /// colour (applied as vertex colours that multiply the gradient). The compound
-    /// is `Hash + Eq`, so it can be cached like any other shape.
-    pub fn compound(parts: Vec<ShapePart>) -> Self {
-        Self {
-            kind: ShapeKind::Compound { parts },
-            detail: ShapeDetail::default(),
-        }
-    }
-
     /// Revolves a profile of `(radius, height)` points around the Y axis.
     ///
     /// Points run along the silhouette from one end to the other; the profile is
@@ -915,20 +921,21 @@ impl Shape {
         }
     }
 
-    /// Builds a compound mesh from `parts` and returns `(Mesh, Vec<PartSpan>)`
-    /// with per-part vertex/index ranges and transformed bounds.
-    ///
-    /// Pass `coplanar_epsilon = Some(1e-4)` to nudge flush overlapping faces across
-    /// distinct parts along their outward normal to prevent depth-buffer z-fighting.
-    pub fn build_compound_with_parts(
-        parts: &[ShapePart],
-        coplanar_epsilon: Option<f32>,
-    ) -> (Mesh, Vec<PartSpan>) {
-        let built: Vec<_> = parts
-            .iter()
-            .map(|p| (p.shape.build(), p.effective_transform(), p.tint))
-            .collect();
-        geometry::merge_meshes_with_spans(&built, coplanar_epsilon)
+    fn anchored_transform(&self, anchor: Anchor, transform: Transform) -> Transform {
+        let shift = match anchor {
+            Anchor::Original => Vec3::ZERO,
+            Anchor::Center => -self.bounds().center(),
+            Anchor::Base => {
+                let b = self.bounds();
+                let c = b.center();
+                Vec3::new(-c.x, -b.min.y, -c.z)
+            }
+        };
+        if shift == Vec3::ZERO {
+            transform
+        } else {
+            transform * Transform::from_translation(shift)
+        }
     }
 
     /// Outline helper: see [`outline::arch`](crate::outline::arch).
@@ -1007,22 +1014,6 @@ impl Shape {
         }
     }
 
-    /// Proves that this shape is flat, returning a [`FlatShape`] on which the
-    /// 2D conversions ([`FlatShape::build_2d`], [`FlatShape::bounds_2d`],
-    /// [`FlatShape::sdf_2d`]) exist.
-    ///
-    /// Flat shapes are the 2D primitives (rectangle, disc, ellipse, polygon,
-    /// rims, star, ring, wedge, arbitrary polygon), extruded polygons (drawn
-    /// without depth), 2D polylines and Bézier curves, and compounds made only
-    /// of flat parts.
-    pub fn as_flat(&self) -> Result<FlatShape<'_>, NotFlat> {
-        if self.kind.is_flat() {
-            Ok(FlatShape { shape: self })
-        } else {
-            Err(NotFlat)
-        }
-    }
-
     /// Builds flat geometry for `Mesh2d`: in the XY plane, facing +Z, with
     /// gradient UVs and no billboarding. Pair it with
     /// [`GradMeshMaterial2d`](crate::GradMeshMaterial2d) (see [`Style::build_2d`](crate::Style::build_2d))
@@ -1050,7 +1041,14 @@ impl Shape {
             ShapeKind::Compound { parts } => {
                 let built: Vec<_> = parts
                     .iter()
-                    .map(|p| (p.shape.build_2d(), p.effective_transform(), p.tint))
+                    .map(|p| {
+                        let shape = Shape {
+                            kind: p.kind.clone(),
+                            detail: p.detail,
+                        };
+                        let tf = shape.anchored_transform(p.anchor, p.transform);
+                        (shape.build_2d(), tf, p.tint)
+                    })
                     .collect();
                 geometry::merge_meshes(&built)
             }
@@ -1069,19 +1067,38 @@ impl Shape {
                 radius,
                 height,
                 roundness,
-            } => build_cylinder(*radius, *height, *roundness, self.detail),
+            } => build_cylinder(PolyPrismSpec {
+                sides: 0,
+                radius: *radius,
+                height: *height,
+                roundness: *roundness,
+                detail: self.detail,
+            }),
             ShapeKind::Cone {
                 radius,
                 height,
                 roundness,
             } => {
+                let spec = PolyPrismSpec {
+                    sides: 0,
+                    radius: *radius,
+                    height: *height,
+                    roundness: *roundness,
+                    detail: self.detail,
+                };
                 if *roundness > 0.0 {
-                    build_rounded_cone(*radius, *height, *roundness, self.detail)
+                    build_rounded_cone(spec)
                 } else {
-                    build_cone(*radius, *height, self.detail)
+                    build_cone(spec)
                 }
             }
-            ShapeKind::Capsule { radius, height } => build_capsule(*radius, *height, self.detail),
+            ShapeKind::Capsule { radius, height } => build_capsule(PolyPrismSpec {
+                sides: 0,
+                radius: *radius,
+                height: *height,
+                roundness: 0.0,
+                detail: self.detail,
+            }),
             ShapeKind::Hemisphere { radius, capped } => {
                 build_hemisphere(*radius, *capped, self.detail)
             }
@@ -1096,17 +1113,30 @@ impl Shape {
                 radius,
                 height,
                 roundness,
-            } => build_regular_prism(*sides, *radius, *height, *roundness, self.detail),
+            } => build_regular_prism(PolyPrismSpec {
+                sides: *sides,
+                radius: *radius,
+                height: *height,
+                roundness: *roundness,
+                detail: self.detail,
+            }),
             ShapeKind::Pyramid {
                 sides,
                 radius,
                 height,
                 roundness,
             } => {
+                let spec = PolyPrismSpec {
+                    sides: *sides,
+                    radius: *radius,
+                    height: *height,
+                    roundness: *roundness,
+                    detail: self.detail,
+                };
                 if *roundness > 0.0 {
-                    build_rounded_pyramid(*sides, *radius, *height, *roundness, self.detail)
+                    build_rounded_pyramid(spec)
                 } else {
-                    build_pyramid(*sides, *radius, *height, self.detail)
+                    build_pyramid(spec)
                 }
             }
             // 2D shapes
@@ -1136,7 +1166,13 @@ impl Shape {
                 thickness,
                 closed,
                 segments,
-            } => build_polyline3d(points.clone(), *thickness, *closed, *segments),
+            } => build_polyline3d(crate::polyline_gpu::PolylineConfig {
+                points: points.clone(),
+                thickness: *thickness,
+                radii: None,
+                closed: *closed,
+                segments: *segments,
+            }),
             ShapeKind::BezierCurve {
                 control_points,
                 thickness,
@@ -1147,7 +1183,13 @@ impl Shape {
                 thickness,
                 closed,
                 segments,
-            } => build_catmull_rom_3d(points.clone(), *thickness, *closed, *segments),
+            } => build_catmull_rom_3d(crate::polyline_gpu::PolylineConfig {
+                points: points.clone(),
+                thickness: *thickness,
+                radii: None,
+                closed: *closed,
+                segments: *segments,
+            }),
             ShapeKind::Star {
                 points,
                 outer_radius,
@@ -1180,7 +1222,14 @@ impl Shape {
             ShapeKind::Compound { parts } => {
                 let built: Vec<_> = parts
                     .iter()
-                    .map(|p| (p.shape.build(), p.effective_transform(), p.tint))
+                    .map(|p| {
+                        let shape = Shape {
+                            kind: p.kind.clone(),
+                            detail: p.detail,
+                        };
+                        let tf = shape.anchored_transform(p.anchor, p.transform);
+                        (shape.build(), tf, p.tint)
+                    })
                     .collect();
                 geometry::merge_meshes(&built)
             }
@@ -1323,5 +1372,12 @@ pub(super) fn mesh_is_round(mesh: &Mesh, bounds: &ShapeBounds) -> bool {
         let q = Vec3::new(norm(d.x, half.x), norm(d.y, half.y), norm(d.z, half.z));
         (q.length() - 1.0).abs() <= 0.05
     })
+}
+
+pub(super) fn merge_compound_parts(
+    built: &[(Mesh, Transform, Option<Color>)],
+    coplanar_epsilon: Option<f32>,
+) -> (Mesh, Vec<PartSpan>) {
+    geometry::merge_meshes_with_spans(built, coplanar_epsilon)
 }
 

@@ -8,7 +8,7 @@ The simplest approach: build a mesh and spawn it as a Bevy entity.
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{GradMeshMaterial, Shape, ShapeDetail, dual_directional};
+# use bevy_gradmesh::{GradMeshMaterial, Shape, ShapeDetail, Style};
 # fn main() {}
 fn spawn_sphere(
     mut commands: Commands,
@@ -16,9 +16,12 @@ fn spawn_sphere(
     mut materials: ResMut<Assets<GradMeshMaterial>>,
 ) {
     let mesh = meshes.add(Shape::sphere(1.0, ShapeDetail::Medium).build());
-    let mat = materials.add(dual_directional(
-        [0.6, 0.4, 0.3], [0.96, 0.8, 0.69], [0.0, 1.0, 0.0]
-    ));
+    let mat = Style::dual_directional(
+        Color::srgb(0.6, 0.4, 0.3),
+        Color::srgb(0.96, 0.8, 0.69),
+        Vec3::Y,
+    )
+    .build_material(&mut materials);
     commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat)));
 }
 ```
@@ -31,7 +34,7 @@ Per-frame draw/dispose pattern using `ImmediateRecorder`. Supports push/pop stat
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{GradMeshMaterial, ImmediateRecorder, ShapeDetail, imm_opaque};
+# use bevy_gradmesh::{GradMeshMaterial, ImmediateRecorder, Shape, ShapeDetail, Style};
 # fn main() {}
 #[derive(Resource)]
 struct Recorder(ImmediateRecorder);
@@ -47,13 +50,12 @@ fn draw_frame(
 
     recorder.push_state();
     recorder.set_position(Vec3::new(1.0, 0.0, 0.0));
-    recorder.sphere(
+    recorder.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.5,
-        ShapeDetail::Medium,
-        imm_opaque(1.0, 0.0, 0.0),
+        &Shape::sphere(0.5, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(1.0, 0.0, 0.0)).build(),
     );
     recorder.pop_state();
 }
@@ -69,7 +71,7 @@ Persistent shapes managed by handle. Create once, update per-frame.
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{GradMeshHandle, RetainedWorld, ShapeDetail};
+# use bevy_gradmesh::{GradMeshHandle, RetainedWorld, Shape, ShapeDetail};
 # fn main() {}
 #[derive(Resource)]
 struct Scene {
@@ -77,10 +79,11 @@ struct Scene {
     ball: GradMeshHandle,
 }
 
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+fn setup(mut commands: Commands) {
     let mut world = RetainedWorld::new();
-    let ball = world.sphere(
-        &mut commands, &mut meshes, Vec3::ZERO, 1.0, ShapeDetail::Medium,
+    let ball = world.spawn(
+        Shape::sphere(1.0, ShapeDetail::Medium),
+        Transform::IDENTITY,
         [1.0, 0.0, 0.0, 1.0],
     );
     commands.insert_resource(Scene { world, ball });
@@ -102,7 +105,7 @@ Groups instances into batches for GPU instancing - thousands of shapes in far fe
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{AppearanceSnapshot, BatchRecorder, ShapeDetail};
+# use bevy_gradmesh::{AppearanceSnapshot, BatchRecorder, Shape, ShapeDetail};
 # fn main() {}
 #[derive(Resource)]
 struct Recorder(BatchRecorder);
@@ -114,6 +117,7 @@ fn draw_frame(
 ) {
     let recorder = &mut recorder.0;
     recorder.begin();
+    let sphere = Shape::sphere(0.3, ShapeDetail::Medium);
 
     for i in 0..100 {
         recorder.set_position(Vec3::new(
@@ -127,7 +131,7 @@ fn draw_frame(
             AppearanceSnapshot::color_pulse(1.0, i as f32 / 100.0)
         );
 
-        recorder.sphere(0.3, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        recorder.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
     }
 
     recorder.end();

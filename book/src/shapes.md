@@ -1,6 +1,6 @@
 # Shapes
 
-BevyGradmesh provides a wide variety of procedural primitives, all generated at runtime with proper normals and UVs.
+BevyGradmesh builds 2D and 3D procedural primitives at runtime with outward normals and UVs.
 
 ## 3D Primitives
 
@@ -331,12 +331,11 @@ fn arbitrary_polygon_colored() -> Shape {
 }
 ```
 Accepts any simple (non-self-crossing) outline, convex or concave, in either winding. It is triangulated by
-ear clipping and always faces +Z. Repeated points, the closing duplicate and collinear or near-collinear
-vertices are cleaned up, so a puzzle piece whose edges are split into many almost straight points, with
-knobs and blanks, can be one single polygon instead of several simpler ones. Outlines with no area give an
-empty mesh, and outlines that cross themselves have no well-defined fill. Supports optional per-vertex RGBA
-colors, which stay with their vertices.
-Use this form for outlines of more than 16 vertices, polygons with holes and per-vertex colours.
+ear clipping and always faces +Z. Repeated consecutive points and the closing duplicate are removed, while
+collinear vertices along straight edges are preserved so T-junctions and multi-hole bridges stay watertight.
+Outlines with zero area give an empty mesh, and self-crossing outlines have no well-defined fill. Optional
+per-vertex RGBA colors stay attached to their vertices.
+Use this form for outlines of more than 16 vertices, polygons with holes, and per-vertex colors.
 
 *Custom polygons with per-vertex colours, stars, rings, wedges and the side profiles of tapered cylinders (`Shape::as_flat` refuses the solid itself). Run `cargo run --example arbitrary_shapes` to reproduce it.*
 
@@ -392,7 +391,7 @@ fn textured_slab() -> Mesh {
     mesh
 }
 ```
-`apply_box_projected_uvs` replaces `ATTRIBUTE_UV_0` with upright triplanar UVs (`+Y` maps to `-V` for Bevy's top-left UV origin) at uniform physical texel density (`1.0` UV unit per `tile_size`, with optional non-uniform `scale`), keeping beveled single-face islands unsplit while splitting shared corners on welded multi-axis solids. `compute_analytic_tangents` populates finite, unit-length orthonormal `ATTRIBUTE_TANGENT` vectors matching Bevy's MikkTSpace / PBR handedness (with smooth fallbacks at spherical poles) without requiring `bevy_mesh/mikktspace`.
+`apply_box_projected_uvs` replaces `ATTRIBUTE_UV_0` with upright triplanar UVs (`+Y` maps to `-V` for Bevy's top-left UV origin). It keeps physical texel density uniform (`1.0` UV unit per `tile_size`, with optional non-uniform `scale`), leaves beveled single-face islands unsplit, and splits shared corners on welded multi-axis solids. `compute_analytic_tangents` populates finite, unit-length orthonormal `ATTRIBUTE_TANGENT` vectors matching Bevy's MikkTSpace handedness (with smooth fallbacks at spherical poles) without requiring `bevy_mesh/mikktspace`.
 
 Use `subdivide_mesh(&mut mesh, max_edge_len, max_triangles)` (or `Shape::build_subdivided`) to subdivide large flat faces before vertex displacement or deformation. For variable-width 2D strokes with miter clamping and arc-length UVs, use `Shape::ribbon_2d` (and `PolylineConfig::with_radii` for 3D tapered tubes). On `SdfMaterial2d`, use `with_border(width, color)` for single-pass fill + border, `segment` / `quadratic_bezier` for analytic strokes, and `csg` for smooth-boolean compositions.
 
@@ -400,7 +399,7 @@ Use `subdivide_mesh(&mut mesh, max_edge_len, max_triangles)` (or `Shape::build_s
 
 `Shape::lerp` blends two shapes by interpolating their parameters. When the shapes share the same
 kind, every continuous parameter (radius, height, size, roundness) is interpolated. Integer counts
-(sides, segments, points) and boolean flags (capped, closed) snap at `t = 0.5` — a prism cannot
+(sides, segments, points) and boolean flags (capped, closed) snap at `t = 0.5`, because a prism cannot
 have 6.3 sides.
 
 ### Cross-kind flat shape morphing

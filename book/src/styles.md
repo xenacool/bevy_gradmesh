@@ -2,33 +2,39 @@
 
 ## Dual-Directional Shading
 
-The signature feature of BevyGradmesh. Colors a surface with a smooth gradient between two colors along a given direction.
+Colors a surface with a smooth gradient between two colors along a direction vector.
 
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, dual_directional};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn directional_material() -> GradMeshMaterial {
-    dual_directional(
-        [0.6, 0.4, 0.3],   // dark color (RGB)
-        [0.96, 0.8, 0.69], // light color (RGB)
-        [0.0, 1.0, 0.0],   // gradient direction
+    Style::dual_directional(
+        Color::srgb(0.6, 0.4, 0.3),   // dark color
+        Color::srgb(0.96, 0.8, 0.69), // light color
+        Vec3::Y,                      // gradient direction
     )
+    .build()
 }
 ```
 
 ## Color Spaces
 
 Gradients blend in OKLAB by default, which avoids the muddy midpoints that
-RGB interpolation produces. Pick another space with `with_mix_space`:
+RGB interpolation produces. Pick another space with `Style::with_mix_space`:
 
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, MixSpace, dual_directional, with_mix_space};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, MixSpace, Style};
 # fn main() {}
 fn oklch_material() -> GradMeshMaterial {
-    with_mix_space(
-        dual_directional([0.6, 0.4, 0.3], [0.96, 0.8, 0.69], [0.0, 1.0, 0.0]),
-        MixSpace::Oklch,
+    Style::dual_directional(
+        Color::srgb(0.6, 0.4, 0.3),
+        Color::srgb(0.96, 0.8, 0.69),
+        Vec3::Y,
     )
+    .with_mix_space(MixSpace::Oklch)
+    .build()
 }
 ```
 
@@ -57,11 +63,12 @@ of the same kind and returns the nearer shape otherwise. Every distinct blended
 shape is a distinct mesh, so for smooth animation prefer scaling a fixed shape.
 
 Closed polygons (`arbitrary_polygon`, `extruded_polygon`, holes included) also
-morph when their vertex counts differ: both outlines are grown to the larger
-count by splitting their longest edges, the second is flipped to the first's
-winding and rotated to the start that moves points the least, and per-vertex
-colours blend along (a missing list counts as white). Open point lists such as
-polylines and curves of different lengths still snap to the nearer shape.
+morph when their vertex counts differ. Both outlines grow to the larger vertex
+count by splitting their longest edges. The second outline flips to match the
+first's winding and rotates to the start vertex that moves points the least,
+while per-vertex colors blend along (a missing color list counts as white).
+Open point lists such as polylines and curves of different lengths snap to the
+nearer shape.
 
 *Animated `Style::lerp` transitions between matte and metallic gradients, noise and stripes, and directional and radial rim styles. Run `cargo run --example style_lerp` to reproduce it.*
 
@@ -78,13 +85,15 @@ read it every frame.
 Gradient radiates from the center outward:
 
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, dual_radial};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn radial_material() -> GradMeshMaterial {
-    dual_radial(
-        [0.6, 0.4, 0.3],   // inner color
-        [0.96, 0.8, 0.69], // outer color
+    Style::dual_radial(
+        Color::srgb(0.6, 0.4, 0.3),   // inner color
+        Color::srgb(0.96, 0.8, 0.69), // outer color
     )
+    .build()
 }
 ```
 
@@ -94,55 +103,63 @@ fn radial_material() -> GradMeshMaterial {
 
 ### Opaque
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, opaque};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn opaque_material() -> GradMeshMaterial {
-    opaque(1.0, 0.0, 0.0)
+    Style::opaque(Color::srgb(1.0, 0.0, 0.0)).build()
 }
 ```
 
 ### Transparent
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, transparent};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn transparent_material() -> GradMeshMaterial {
-    transparent(1.0, 0.0, 0.0, 0.5)
+    Style::transparent(Color::srgba(1.0, 0.0, 0.0, 0.5)).build()
 }
 ```
 
 ### Additive (Glow Effect)
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, additive};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{BlendMode, GradMeshMaterial, Style};
 # fn main() {}
 fn additive_material() -> GradMeshMaterial {
-    additive(1.0, 0.5, 0.0)
+    Style::opaque(Color::srgb(1.0, 0.5, 0.0))
+        .with_blend_mode(BlendMode::Additive)
+        .build()
 }
 ```
 
 ### Multiplicative
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, multiplicative};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn multiplicative_material() -> GradMeshMaterial {
-    multiplicative(0.5, 0.5, 0.5)
+    Style::multiplicative(Color::srgb(0.5, 0.5, 0.5)).build()
 }
 ```
 
 ### Screen
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, screen};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn screen_material() -> GradMeshMaterial {
-    screen(1.0, 1.0, 0.0)
+    Style::screen(Color::srgb(1.0, 1.0, 0.0)).build()
 }
 ```
 
 ### Dither
 ```rust
-# use bevy_gradmesh::{GradMeshMaterial, dither};
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn dither_material() -> GradMeshMaterial {
-    dither(1.0, 0.0, 0.0, 0.5)
+    Style::dither(Color::srgba(1.0, 0.0, 0.0, 0.5)).build()
 }
 ```
 
@@ -182,7 +199,7 @@ Materials built with `Style::build` / `Style::build_material` (the `pbr` feature
 # use bevy_gradmesh::{GradMeshMaterial, Style};
 # fn main() {}
 fn pbr_and_unlit_materials() -> (GradMeshMaterial, GradMeshMaterial) {
-    let lit = Style::dual_directional(
+    let lit_style = Style::dual_directional(
         Color::srgb(0.2, 0.2, 0.8),
         Color::srgb(0.8, 0.2, 0.2),
         Vec3::Y,
@@ -190,11 +207,11 @@ fn pbr_and_unlit_materials() -> (GradMeshMaterial, GradMeshMaterial) {
     .with_perceptual_roughness(0.1)
     .with_metallic(1.0)
     .with_emissive(Color::srgb(1.0, 0.0, 0.0).to_linear())
-    .with_cull_mode(Some(Face::Back))
-    .build();
+    .with_cull_mode(Some(Face::Back));
+    let lit = lit_style.build();
 
     // Procedural micro-relief perturbs PBR normals from active Noise/Stripes without normal maps.
-    let _tactile = lit.clone().with_noise(6.0, 0.2).with_relief_strength(0.6);
+    let _tactile = lit_style.with_noise(6.0, 0.2).with_relief_strength(0.6).build();
 
     // Unlit bypasses PBR lighting while preserving gradients, patterns, dashes, and blend modes.
     let unlit = Style::dual_directional(

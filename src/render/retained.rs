@@ -14,7 +14,7 @@
 //!
 //! ```ignore
 //! use bevy::prelude::*;
-//! use bevy_gradmesh::{GradMeshPlugin, retained::RetainedWorld, Shape, ShapeDetail};
+//! use bevy_gradmesh::{GradMeshPlugin, RetainedWorld, Shape, ShapeDetail};
 //!
 //! #[derive(Resource)]
 //! struct World(RetainedWorld);
@@ -25,23 +25,28 @@
 //!
 //! fn spawn_and_update(
 //!     mut commands: Commands,
-//!     mut meshes: ResMut<Assets<Mesh>>,
+//!     meshes: ResMut<Assets<Mesh>>,
 //!     mut world: ResMut<World>,
 //!     time: Res<Time>,
 //! ) {
-//!     let handle = world.0.sphere(
-//!         &mut commands, &mut meshes,
-//!         Vec3::ZERO, 0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0],
+//!     let handle = world.0.spawn(
+//!         Shape::sphere(0.5, ShapeDetail::Medium),
+//!         Transform::IDENTITY,
+//!         [1.0, 0.0, 0.0, 1.0],
 //!     );
 //!     world.0.set_position(handle, Vec3::new(time.elapsed_secs(), 0.0, 0.0));
-//!     world.0.flush(&mut commands, &mut meshes);
+//!     world.0.flush(&mut commands, meshes);
 //! }
 //! ```
 
+#[cfg(feature = "pbr")]
 use bevy::asset::Assets;
+#[cfg(feature = "pbr")]
 use bevy::ecs::prelude::*;
 use bevy::math::{Quat, Vec3};
+#[cfg(feature = "pbr")]
 use bevy::render::mesh::Mesh;
+use bevy::transform::components::Transform;
 
 use crate::batch::{BatchRecorder, InstanceProperties};
 use crate::mix_space::MixSpace;
@@ -85,17 +90,23 @@ pub struct GradMeshHandle {
 /// let mut world = RetainedWorld::new();
 ///
 /// // Add shapes
-/// let h1 = world.sphere(&mut commands, &mut meshes,
-///     Vec3::ZERO, 0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
-/// let h2 = world.sphere(&mut commands, &mut meshes,
-///     Vec3::X, 0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+/// let h1 = world.spawn(
+///     Shape::sphere(0.5, ShapeDetail::Medium),
+///     Transform::IDENTITY,
+///     [1.0, 0.0, 0.0, 1.0],
+/// );
+/// let h2 = world.spawn(
+///     Shape::sphere(0.5, ShapeDetail::Medium),
+///     Transform::from_translation(Vec3::X),
+///     [1.0, 0.0, 0.0, 1.0],
+/// );
 /// // Both share one batch -> 1 draw call
 ///
 /// // Update per frame
 /// world.set_position(h1, Vec3::new(time.elapsed_secs(), 0.0, 0.0));
 ///
 /// // Flush changes to GPU
-/// world.flush(&mut commands, &mut meshes);
+/// world.flush(&mut commands, meshes);
 /// ```
 pub struct RetainedWorld {
     /// Unique world ID for handle validation.
@@ -180,19 +191,15 @@ impl RetainedWorld {
 
     fn add_shape(
         &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
         shape: Shape,
-        position: Vec3,
-        rotation: Quat,
-        scale: Vec3,
+        transform: Transform,
         properties: InstanceProperties,
         render_state: crate::RenderState,
     ) -> GradMeshHandle {
         let slot = self.alloc_slot();
-        self.positions[slot] = position;
-        self.rotations[slot] = rotation;
-        self.scales[slot] = scale;
+        self.positions[slot] = transform.translation;
+        self.rotations[slot] = transform.rotation;
+        self.scales[slot] = transform.scale;
         self.properties[slot] = properties;
         self.shapes[slot] = shape;
         self.render_states[slot] = render_state;
@@ -205,17 +212,8 @@ impl RetainedWorld {
         }
     }
 
-    /// Add a sphere and return a handle for updating it.
-    pub fn sphere(
-        &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
-        position: Vec3,
-        radius: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) -> GradMeshHandle {
-        let shape = Shape::sphere(radius, detail);
+    /// Add any [`Shape`] with a solid RGBA colour and return a handle for updating it.
+    pub fn spawn(&mut self, shape: Shape, transform: Transform, color: [f32; 4]) -> GradMeshHandle {
         let props = InstanceProperties::from_style(
             color,
             color,
@@ -225,206 +223,38 @@ impl RetainedWorld {
             MixSpace::default(),
             None,
         );
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            Quat::IDENTITY,
-            Vec3::ONE,
-            props,
-            crate::RenderState::default(),
-        )
+        self.add_shape(shape, transform, props, crate::RenderState::default())
     }
 
-    /// Add a cuboid and return a handle for updating it.
-    pub fn cuboid(
+    /// Add any [`Shape`] using a [`crate::Style`] and return a handle for updating it.
+    pub fn spawn_styled(
         &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
-        position: Vec3,
-        size: Vec3,
-        roundness: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) -> GradMeshHandle {
-        let shape = Shape::cuboid(size, roundness, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            crate::style::ColorMode::Single,
-            crate::style::BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            Quat::IDENTITY,
-            Vec3::ONE,
-            props,
-            crate::RenderState::default(),
-        )
-    }
-
-    /// Add a cylinder and return a handle for updating it.
-    pub fn cylinder(
-        &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
-        position: Vec3,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) -> GradMeshHandle {
-        let shape = Shape::cylinder(radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            crate::style::ColorMode::Single,
-            crate::style::BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            Quat::IDENTITY,
-            Vec3::ONE,
-            props,
-            crate::RenderState::default(),
-        )
-    }
-
-    /// Add a capsule and return a handle for updating it.
-    pub fn capsule(
-        &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
-        position: Vec3,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) -> GradMeshHandle {
-        let shape = Shape::capsule(radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            crate::style::ColorMode::Single,
-            crate::style::BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            Quat::IDENTITY,
-            Vec3::ONE,
-            props,
-            crate::RenderState::default(),
-        )
-    }
-
-    /// Add a cone and return a handle for updating it.
-    pub fn cone(
-        &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
-        position: Vec3,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        color: [f32; 4],
-    ) -> GradMeshHandle {
-        let shape = Shape::cone(radius, height, detail);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            crate::style::ColorMode::Single,
-            crate::style::BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            Quat::IDENTITY,
-            Vec3::ONE,
-            props,
-            crate::RenderState::default(),
-        )
-    }
-
-    /// Add a torus and return a handle for updating it.
-    pub fn torus(
-        &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
-        position: Vec3,
-        radius: f32,
-        thickness: f32,
-        start_angle: f32,
-        span: f32,
-        color: [f32; 4],
-    ) -> GradMeshHandle {
-        let shape = Shape::torus(radius, thickness, start_angle, span, ShapeDetail::Medium);
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            crate::style::ColorMode::Single,
-            crate::style::BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            Quat::IDENTITY,
-            Vec3::ONE,
-            props,
-            crate::RenderState::default(),
-        )
-    }
-
-    /// Add a generic shape with full control over properties.
-    pub fn shape(
-        &mut self,
-        _commands: &mut Commands,
-        _meshes: &mut Assets<Mesh>,
         shape: Shape,
-        position: Vec3,
-        rotation: Quat,
-        scale: Vec3,
+        transform: Transform,
+        style: &crate::Style,
+    ) -> GradMeshHandle {
+        let u = style.build_uniforms();
+        let props = InstanceProperties {
+            color: u.color,
+            secondary_color: u.secondary_color,
+            direction: u.direction,
+            flags: u.flags,
+            dash: u.dash,
+            deformation: crate::material::Vec4::default(),
+            appearance: crate::material::Vec4::default(),
+        };
+        self.add_shape(shape, transform, props, crate::RenderState::default())
+    }
+
+    /// Add a generic shape with full control over properties and render state.
+    pub fn spawn_with_properties(
+        &mut self,
+        shape: Shape,
+        transform: Transform,
         properties: InstanceProperties,
         render_state: crate::RenderState,
     ) -> GradMeshHandle {
-        self.add_shape(
-            _commands,
-            _meshes,
-            shape,
-            position,
-            rotation,
-            scale,
-            properties,
-            render_state,
-        )
+        self.add_shape(shape, transform, properties, render_state)
     }
 
     // --- Handle updates ---
@@ -454,17 +284,11 @@ impl RetainedWorld {
     }
 
     /// Update the transform of a retained shape.
-    pub fn set_transform(
-        &mut self,
-        handle: GradMeshHandle,
-        position: Vec3,
-        rotation: Quat,
-        scale: Vec3,
-    ) {
+    pub fn set_transform(&mut self, handle: GradMeshHandle, transform: Transform) {
         if let Some(slot) = self.validate_handle(handle) {
-            self.positions[slot] = position;
-            self.rotations[slot] = rotation;
-            self.scales[slot] = scale;
+            self.positions[slot] = transform.translation;
+            self.rotations[slot] = transform.rotation;
+            self.scales[slot] = transform.scale;
             self.dirty = true;
         }
     }
@@ -524,12 +348,15 @@ impl RetainedWorld {
 
             let shape = &self.shapes[slot];
             let props = self.properties[slot];
+            let transform = Transform {
+                translation: self.positions[slot],
+                rotation: self.rotations[slot],
+                scale: self.scales[slot],
+            };
             self.recorder.add_instance_with_state(
                 shape,
                 props,
-                self.positions[slot],
-                self.rotations[slot],
-                self.scales[slot],
+                transform,
                 self.render_states[slot],
             );
         }
@@ -629,12 +456,13 @@ mod tests {
     fn retained_world_grouping_reduces_batches() {
         // Verify that the BatchRecorder groups identical shapes
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, ShapeDetail::Medium);
         rec.begin();
 
         // Add 5 identical spheres at different positions
         for i in 0..5 {
             rec.set_position(Vec3::new(i as f32, 0.0, 0.0));
-            rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+            rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         }
 
         let batches = rec.end();
@@ -648,14 +476,15 @@ mod tests {
         // BatchRecorder groups by mesh+blend+render_state, not by color
         // (colors are per-instance properties)
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, ShapeDetail::Medium);
         rec.begin();
 
         rec.set_position(Vec3::ZERO);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         rec.set_position(Vec3::X);
-        rec.sphere(0.5, ShapeDetail::Medium, [0.0, 1.0, 0.0, 1.0]);
+        rec.draw(&sphere, [0.0, 1.0, 0.0, 1.0]);
         rec.set_position(Vec3::Y);
-        rec.sphere(0.5, ShapeDetail::Medium, [0.0, 0.0, 1.0, 1.0]);
+        rec.draw(&sphere, [0.0, 0.0, 1.0, 1.0]);
 
         let batches = rec.end();
         // All 3 spheres share 1 batch despite different colors
@@ -666,12 +495,14 @@ mod tests {
     #[test]
     fn retained_world_different_blend_modes_separate_batches() {
         let mut rec = BatchRecorder::new();
+        let sphere = Shape::sphere(0.5, ShapeDetail::Medium);
+        let trans = crate::Style::transparent(bevy::color::Color::srgba(1.0, 0.0, 0.0, 0.5));
         rec.begin();
 
         rec.set_position(Vec3::ZERO);
-        rec.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        rec.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
         rec.set_position(Vec3::X);
-        rec.sphere_transparent(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 0.5]);
+        rec.draw_styled(&sphere, &trans);
 
         let batches = rec.end();
         // Opaque and transparent go to different batches

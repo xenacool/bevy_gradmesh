@@ -128,26 +128,21 @@ mod retained {
     fn flush_replays_every_live_slot_into_shared_batches() {
         let mut app = headless_app(GradMeshPlugin);
         app.world_mut()
-            .run_system_once(
-                |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
-                    let mut world = RetainedWorld::new();
-                    let handles: Vec<_> = (0..3)
-                        .map(|i| {
-                            world.sphere(
-                                &mut commands,
-                                &mut meshes,
-                                Vec3::X * i as f32,
-                                0.5,
-                                ShapeDetail::Low,
-                                [1.0, 0.0, 0.0, 1.0],
-                            )
-                        })
-                        .collect();
-                    assert_eq!(world.len(), 3);
-                    assert!(world.is_dirty());
-                    commands.insert_resource(Retained { world, handles });
-                },
-            )
+            .run_system_once(|mut commands: Commands| {
+                let mut world = RetainedWorld::new();
+                let handles: Vec<_> = (0..3)
+                    .map(|i| {
+                        world.spawn(
+                            Shape::sphere(0.5, ShapeDetail::Low),
+                            Transform::from_translation(Vec3::X * i as f32),
+                            [1.0, 0.0, 0.0, 1.0],
+                        )
+                    })
+                    .collect();
+                assert_eq!(world.len(), 3);
+                assert!(world.is_dirty());
+                commands.insert_resource(Retained { world, handles });
+            })
             .unwrap();
 
         app.world_mut()
@@ -170,25 +165,19 @@ mod retained {
     fn removed_and_stale_handles_drop_out_of_the_next_flush() {
         let mut app = headless_app(GradMeshPlugin);
         app.world_mut()
-            .run_system_once(
-                |mut commands: Commands,
-                 mut meshes: ResMut<Assets<Mesh>>| {
-                    let mut world = RetainedWorld::new();
-                    let handles: Vec<_> = (0..4)
-                        .map(|i| {
-                            world.sphere(
-                                &mut commands,
-                                &mut meshes,
-                                Vec3::X * i as f32,
-                                0.5,
-                                ShapeDetail::Low,
-                                [0.0, 1.0, 0.0, 1.0],
-                            )
-                        })
-                        .collect();
-                    commands.insert_resource(Retained { world, handles });
-                },
-            )
+            .run_system_once(|mut commands: Commands| {
+                let mut world = RetainedWorld::new();
+                let handles: Vec<_> = (0..4)
+                    .map(|i| {
+                        world.spawn(
+                            Shape::sphere(0.5, ShapeDetail::Low),
+                            Transform::from_translation(Vec3::X * i as f32),
+                            [0.0, 1.0, 0.0, 1.0],
+                        )
+                    })
+                    .collect();
+                commands.insert_resource(Retained { world, handles });
+            })
             .unwrap();
 
         app.world_mut()
@@ -218,34 +207,26 @@ mod retained {
     fn a_reused_slot_does_not_revive_the_old_handle() {
         let mut app = headless_app(GradMeshPlugin);
         app.world_mut()
-            .run_system_once(
-                |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
-                    let mut world = RetainedWorld::new();
-                    let old = world.sphere(
-                        &mut commands,
-                        &mut meshes,
-                        Vec3::ZERO,
-                        0.5,
-                        ShapeDetail::Low,
-                        [1.0; 4],
-                    );
-                    world.remove(old);
-                    let new = world.sphere(
-                        &mut commands,
-                        &mut meshes,
-                        Vec3::ZERO,
-                        0.5,
-                        ShapeDetail::Low,
-                        [1.0; 4],
-                    );
-                    assert_ne!(old, new, "a reused slot gets a new generation");
-                    // The stale handle must not move the new shape: only one instance lives.
-                    world.set_position(old, Vec3::splat(100.0));
-                    assert_eq!(world.len(), 1);
-                    world.remove(old);
-                    assert_eq!(world.len(), 1, "removing a stale handle removes nothing");
-                },
-            )
+            .run_system_once(|| {
+                let mut world = RetainedWorld::new();
+                let old = world.spawn(
+                    Shape::sphere(0.5, ShapeDetail::Low),
+                    Transform::IDENTITY,
+                    [1.0; 4],
+                );
+                world.remove(old);
+                let new = world.spawn(
+                    Shape::sphere(0.5, ShapeDetail::Low),
+                    Transform::IDENTITY,
+                    [1.0; 4],
+                );
+                assert_ne!(old, new, "a reused slot gets a new generation");
+                // The stale handle must not move the new shape: only one instance lives.
+                world.set_position(old, Vec3::splat(100.0));
+                assert_eq!(world.len(), 1);
+                world.remove(old);
+                assert_eq!(world.len(), 1, "removing a stale handle removes nothing");
+            })
             .unwrap();
     }
 }
@@ -314,7 +295,7 @@ mod headless_and_idempotency {
         app.world_mut()
             .run_system_once(move |mut commands: Commands, meshes: ResMut<Assets<Mesh>>| {
                 let mut recorder = bevy_gradmesh::BatchRecorder::new();
-                recorder.sphere(0.5, ShapeDetail::Low, [0.3, 0.8, 0.4, 1.0]);
+                recorder.draw(&Shape::sphere(0.5, ShapeDetail::Low), [0.3, 0.8, 0.4, 1.0]);
                 bevy_gradmesh::render_standalone_batches(
                     &mut recorder,
                     &mut commands,
@@ -340,7 +321,7 @@ mod headless_and_idempotency {
             app.world_mut()
                 .run_system_once(move |mut commands: Commands, meshes: ResMut<Assets<Mesh>>| {
                     let mut recorder = bevy_gradmesh::BatchRecorder::new();
-                    recorder.sphere(0.5, ShapeDetail::Low, [0.9, 0.4, 0.2, 1.0]);
+                    recorder.draw(&Shape::sphere(0.5, ShapeDetail::Low), [0.9, 0.4, 0.2, 1.0]);
                     recorder.render_batches(&mut commands, meshes, Some(batch_root));
                 })
                 .unwrap();
@@ -571,9 +552,10 @@ mod single_threaded_visibility {
         ));
 
         // Standalone batch entity (like examples/standalone.rs).
+        let sphere = Shape::sphere(0.5, ShapeDetail::Low);
         recorder.0.begin();
         recorder.0.set_position(Vec3::new(0.0, 0.0, 0.0));
-        recorder.0.sphere(0.5, ShapeDetail::Low, [0.8, 0.3, 0.4, 1.0]);
+        recorder.0.draw(&sphere, [0.8, 0.3, 0.4, 1.0]);
         recorder.0.end();
         for entity in render_standalone_batches(&mut recorder.0, &mut commands, meshes, None) {
             commands.entity(entity).insert(FrameMarker);
@@ -587,9 +569,10 @@ mod single_threaded_visibility {
         mut recorder: ResMut<TestRecorder>,
     ) {
         // Instanced batch entity (like examples/instanced.rs, deformation.rs, etc.).
+        let sphere = Shape::sphere(0.5, ShapeDetail::Low);
         recorder.0.begin();
         recorder.0.set_position(Vec3::new(1.5, 0.0, 0.0));
-        recorder.0.sphere(0.5, ShapeDetail::Low, [0.3, 0.8, 0.4, 1.0]);
+        recorder.0.draw(&sphere, [0.3, 0.8, 0.4, 1.0]);
         recorder.0.end();
         for entity in recorder.0.render_batches(&mut commands, meshes, None) {
             commands.entity(entity).insert(FrameMarker);

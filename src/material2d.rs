@@ -55,9 +55,11 @@ impl GradMeshMaterial2d {
     /// Use [`Style::build_2d`] for gradients and colours, then
     /// [`GradMeshMaterial2d::with_appearance`] to animate them.
     pub fn new(appearance: AppearanceSnapshot) -> Self {
-        Style::opaque(bevy::color::Color::WHITE)
-            .build_2d()
-            .with_appearance(appearance)
+        Self {
+            uniforms: GradMeshUniformBuffer::default(),
+            appearance: appearance.to_vec4(),
+            translucent: false,
+        }
     }
 
     /// Replaces the appearance animation (colour pulse, colour cycle or

@@ -9,11 +9,10 @@
 //!
 //! ```ignore
 //! let mut recorder = ImmediateRecorder::new();
-//! recorder.begin(&mut commands, &mut meshes, &mut materials);
-//! recorder.set_color([1.0, 0.0, 0.0]);
+//! recorder.begin(&mut commands);
 //! recorder.set_position(Vec3::new(0.0, 1.0, 0.0));
-//! recorder.sphere(0.5, ShapeDetail::Medium);
-//! recorder.end();
+//! let mat = Style::opaque(Color::srgb(1.0, 0.0, 0.0)).build();
+//! recorder.draw(&mut commands, &mut meshes, &mut materials, &Shape::sphere(0.5, ShapeDetail::Medium), mat);
 //! ```
 
 #[cfg(feature = "pbr")]
@@ -28,9 +27,7 @@ use bevy::render::mesh::Mesh;
 use bevy::transform::components::{GlobalTransform, Transform};
 
 #[cfg(feature = "pbr")]
-use crate::{
-    GradMeshMaterial, Shape, ShapeDetail, additive, dual_directional, opaque, transparent,
-};
+use crate::{GradMeshMaterial, Shape, ShapeDetail};
 
 /// Render state for a drawing group, controlling layer, depth test, and depth write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -198,50 +195,32 @@ impl ImmediateRecorder {
         self.render_state = Some(state);
     }
 
-    /// Draw a sphere at the current position/rotation/scale.
-    pub fn sphere(
+    /// Draw any 3D [`Shape`] at the current position/rotation/scale.
+    pub fn draw(
         &mut self,
         commands: &mut Commands,
         meshes: &mut bevy::asset::Assets<Mesh>,
         materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        detail: ShapeDetail,
+        shape: &Shape,
         material: GradMeshMaterial,
     ) {
-        let mesh = meshes.add(Shape::sphere(radius, detail).build());
+        let mesh = meshes.add(shape.build());
         let mat = materials.add(material);
         let entity = self.spawn_mesh(commands, mesh, mat);
         self.entities.push(entity);
     }
 
-    /// Draw a disc (2D circle) at the current position.
-    pub fn disc(
+    /// Draw any flat 2D [`Shape`] at the current position/rotation/scale with billboard support.
+    pub fn draw_2d(
         &mut self,
         commands: &mut Commands,
         meshes: &mut bevy::asset::Assets<Mesh>,
         materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
+        shape: &Shape,
         material: GradMeshMaterial,
         billboard: BillboardMode,
     ) {
-        let mesh = meshes.add(Shape::disc(radius, ShapeDetail::Medium).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
-    /// Draw a disc rim (2D ring) at the current position.
-    pub fn disc_rim(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        rim_width: f32,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh = meshes.add(Shape::disc_rim(radius, rim_width, ShapeDetail::Medium).build_2d());
+        let mesh = meshes.add(shape.build_2d());
         let mat = materials.add(material);
         let entity = self.spawn_2d(commands, mesh, mat, billboard);
         self.entities.push(entity);
@@ -319,266 +298,6 @@ impl ImmediateRecorder {
         self.entities.push(entity);
     }
 
-    /// Draw a regular polygon (2D) at the current position.
-    pub fn regular_polygon(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        sides: u32,
-        radius: f32,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh = meshes.add(Shape::polygon(sides, radius, ShapeDetail::Minimal).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
-    /// Draw a regular prism (3D) at the current position.
-    pub fn regular_prism(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        sides: u32,
-        radius: f32,
-        height: f32,
-        roundness: f32,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh =
-            meshes.add(Shape::regular_prism(sides, radius, height, roundness, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a torus at the current position.
-    pub fn torus(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        thickness: f32,
-        start_angle: f32,
-        span: f32,
-        _detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::torus(radius, thickness, start_angle, span, _detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a cuboid at the current position.
-    pub fn cuboid(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        size: Vec3,
-        roundness: f32,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::cuboid(size, roundness, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw an ellipsoid at the current position.
-    pub fn ellipsoid(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        size: Vec3,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::ellipsoid(size, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a cylinder at the current position.
-    pub fn cylinder(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::cylinder(radius, height, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a cone at the current position.
-    pub fn cone(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::cone(radius, height, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a capsule at the current position.
-    pub fn capsule(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::capsule(radius, height, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a hemisphere at the current position.
-    pub fn hemisphere(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: f32,
-        capped: bool,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::hemisphere(radius, capped, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a pyramid at the current position.
-    pub fn pyramid(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        sides: u32,
-        radius: f32,
-        height: f32,
-        detail: ShapeDetail,
-        material: GradMeshMaterial,
-    ) {
-        let mesh = meshes.add(Shape::pyramid(sides, radius, height, detail).build());
-        let mat = materials.add(material);
-        let entity = self.spawn_mesh(commands, mesh, mat);
-        self.entities.push(entity);
-    }
-
-    /// Draw a 2D rectangle at the current position.
-    pub fn rectangle(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        size: bevy::math::Vec2,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh = meshes.add(Shape::rectangle(size, ShapeDetail::Medium).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
-    /// Draw a 2D rectangle rim at the current position.
-    pub fn rectangle_rim(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        size: bevy::math::Vec2,
-        rim_width: f32,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh = meshes.add(Shape::rectangle_rim(size, rim_width, ShapeDetail::Medium).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
-    /// Draw a 2D polygon rim at the current position.
-    pub fn polygon_rim(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        sides: u32,
-        radius: f32,
-        rim_width: f32,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh =
-            meshes.add(Shape::polygon_rim(sides, radius, rim_width, ShapeDetail::Minimal).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
-    /// Draw a 2D ellipse at the current position.
-    pub fn ellipse(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: bevy::math::Vec2,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh = meshes.add(Shape::ellipse(radius, ShapeDetail::Medium).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
-    /// Draw a 2D ellipse rim at the current position.
-    pub fn ellipse_rim(
-        &mut self,
-        commands: &mut Commands,
-        meshes: &mut bevy::asset::Assets<Mesh>,
-        materials: &mut bevy::asset::Assets<GradMeshMaterial>,
-        radius: bevy::math::Vec2,
-        rim_width: f32,
-        material: GradMeshMaterial,
-        billboard: BillboardMode,
-    ) {
-        let mesh = meshes.add(Shape::ellipse_rim(radius, rim_width, ShapeDetail::Medium).build_2d());
-        let mat = materials.add(material);
-        let entity = self.spawn_2d(commands, mesh, mat, billboard);
-        self.entities.push(entity);
-    }
-
     /// Helper: spawn a 3D mesh with current transform.
     fn spawn_mesh(
         &self,
@@ -649,34 +368,6 @@ impl Default for ImmediateRecorder {
     fn default() -> Self {
         Self::new()
     }
-}
-
-#[cfg(feature = "pbr")]
-/// Convenience function: create an opaque material for immediate drawing.
-pub fn imm_opaque(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-    opaque(r, g, b)
-}
-
-#[cfg(feature = "pbr")]
-/// Convenience function: create a transparent material for immediate drawing.
-pub fn imm_transparent(r: f32, g: f32, b: f32, alpha: f32) -> GradMeshMaterial {
-    transparent(r, g, b, alpha)
-}
-
-#[cfg(feature = "pbr")]
-/// Convenience function: create an additive material for immediate drawing.
-pub fn imm_additive(r: f32, g: f32, b: f32) -> GradMeshMaterial {
-    additive(r, g, b)
-}
-
-#[cfg(feature = "pbr")]
-/// Convenience function: create a dual-directional material for immediate drawing.
-pub fn imm_dual_directional(
-    dark: [f32; 3],
-    light: [f32; 3],
-    direction: [f32; 3],
-) -> GradMeshMaterial {
-    dual_directional(dark, light, direction)
 }
 
 #[cfg(all(test, feature = "pbr"))]

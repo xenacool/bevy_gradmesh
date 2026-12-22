@@ -11,7 +11,8 @@ mod common;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy_gradmesh::{
-    BatchRecorder, Deformation, DeformationParams, GradMeshMaterial, GradMeshPlugin, ShapeDetail,
+    BatchRecorder, Deformation, DeformationParams, GradMeshMaterial, GradMeshPlugin, Shape,
+    ShapeDetail, Style,
 };
 use common::screenshot::AutoScreenshotPlugin;
 
@@ -105,7 +106,7 @@ fn setup(
     let ground = meshes.add(bevy::prelude::Plane3d::new(Vec3::Y, Vec2::splat(22.0)));
     commands.spawn((
         Mesh3d(ground),
-        MeshMaterial3d(materials.add(bevy_gradmesh::opaque(0.16, 0.15, 0.2))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.16, 0.15, 0.2)).build())),
         Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
     ));
 
@@ -162,7 +163,7 @@ fn draw_deformations(
     for (x, (deform, color)) in xs.iter().zip(row1) {
         rec.set_position(Vec3::new(*x, rows[0], 0.0));
         rec.set_deformation(deform);
-        rec.sphere(0.6, ShapeDetail::High, color);
+        rec.draw(&Shape::sphere(0.6, ShapeDetail::High), color);
     }
 
     // --- Row 2: Pulse (y = 2.4) ---
@@ -174,7 +175,7 @@ fn draw_deformations(
     for (x, (deform, color)) in xs.iter().zip(row2) {
         rec.set_position(Vec3::new(*x, rows[1], 0.0));
         rec.set_deformation(deform);
-        rec.cuboid(Vec3::splat(0.9), 0.15, ShapeDetail::High, color);
+        rec.draw(&Shape::cuboid(Vec3::splat(0.9), 0.15, ShapeDetail::High), color);
     }
 
     // --- Row 3: Morph (y = 4.1) ---
@@ -186,7 +187,7 @@ fn draw_deformations(
     for (x, (deform, color)) in xs.iter().zip(row3) {
         rec.set_position(Vec3::new(*x, rows[2], 0.0));
         rec.set_deformation(deform);
-        rec.capsule(0.35, 0.8, ShapeDetail::High, color);
+        rec.draw(&Shape::capsule(0.35, 0.8, ShapeDetail::High), color);
     }
 
     rec.end();

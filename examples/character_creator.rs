@@ -16,12 +16,34 @@ mod common;
 use bevy::camera::visibility::InheritedVisibility;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{
-    GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, dual_directional, dual_radial, opaque,
-    transparent,
-};
+use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style};
 use common::screenshot::AutoScreenshotPlugin;
 
+
+fn opaque(r: f32, g: f32, b: f32) -> GradMeshMaterial {
+    Style::opaque(Color::srgb(r, g, b)).build()
+}
+
+fn transparent(r: f32, g: f32, b: f32, a: f32) -> GradMeshMaterial {
+    Style::transparent(Color::srgba(r, g, b, a)).build()
+}
+
+fn dual_directional(dark: [f32; 3], light: [f32; 3], direction: [f32; 3]) -> GradMeshMaterial {
+    Style::dual_directional(
+        Color::srgb(dark[0], dark[1], dark[2]),
+        Color::srgb(light[0], light[1], light[2]),
+        Vec3::from_array(direction),
+    )
+    .build()
+}
+
+fn dual_radial(inner: [f32; 3], outer: [f32; 3]) -> GradMeshMaterial {
+    Style::dual_radial(
+        Color::srgb(inner[0], inner[1], inner[2]),
+        Color::srgb(outer[0], outer[1], outer[2]),
+    )
+    .build()
+}
 
 /// Run this example. Called by the WASM runner.
 pub fn run(app: &mut App) {

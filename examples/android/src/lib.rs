@@ -9,7 +9,7 @@ use bevy::pbr::PbrPlugin;
 use bevy::prelude::*;
 use bevy::window::WindowMode;
 use bevy_gradmesh::{
-    BatchRecorder, ShapeDetail, StandaloneRenderPlugin, render_standalone_batches,
+    BatchRecorder, Shape, ShapeDetail, StandaloneRenderPlugin, render_standalone_batches,
 };
 
 #[bevy_main]
@@ -94,11 +94,14 @@ fn draw_standalone(
             let b = 0.4;
 
             if (x + z) % 2 == 0 {
-                recorder.0.sphere(0.45, ShapeDetail::Medium, [r, g, b, 1.0]);
-            } else {
                 recorder
                     .0
-                    .cuboid(Vec3::splat(0.7), 0.1, ShapeDetail::Low, [b, g, r, 1.0]);
+                    .draw(&Shape::sphere(0.45, ShapeDetail::Medium), [r, g, b, 1.0]);
+            } else {
+                recorder.0.draw(
+                    &Shape::cuboid(Vec3::splat(0.7), 0.1, ShapeDetail::Low),
+                    [b, g, r, 1.0],
+                );
             }
         }
     }

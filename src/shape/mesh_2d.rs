@@ -280,15 +280,7 @@ pub(super) fn build_mesh(vertices: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>
 
 /// Build a 3D polyline mesh as tube geometry.
 /// Delegates to `PolylineConfig::build_gpu_mesh()` from `polyline_gpu.rs`.
-pub(super) fn build_polyline3d(points: Vec<Vec3>, thickness: f32, closed: bool, segments: u32) -> Mesh {
-    use crate::polyline_gpu::PolylineConfig;
-    let config = PolylineConfig {
-        points,
-        thickness,
-        radii: None,
-        closed,
-        segments,
-    };
+pub(super) fn build_polyline3d(config: crate::polyline_gpu::PolylineConfig) -> Mesh {
     config.build_gpu_mesh()
 }
 
@@ -317,13 +309,26 @@ pub(super) fn build_bezier_curve(control_points: Vec<Vec3>, thickness: f32, segm
     }
 
     // Share the polyline tube builder: continuous rings, smooth frames, round caps.
-    build_polyline3d(tessellated, thickness, false, segments)
+    build_polyline3d(crate::polyline_gpu::PolylineConfig {
+        points: tessellated,
+        thickness,
+        radii: None,
+        closed: false,
+        segments,
+    })
 }
 
 /// Build a Catmull-Rom spline mesh as a tube along the curve path.
 /// Uses the spline module to bake the curve, then sweeps a circular profile.
-pub(super) fn build_catmull_rom_3d(points: Vec<Vec3>, thickness: f32, closed: bool, segments: u32) -> Mesh {
+pub(super) fn build_catmull_rom_3d(config: crate::polyline_gpu::PolylineConfig) -> Mesh {
     use crate::spline::CatmullRomSpline;
+    let crate::polyline_gpu::PolylineConfig {
+        points,
+        thickness,
+        closed,
+        segments,
+        ..
+    } = config;
     
     // Need at least 3 points for closed, 2 for open
     let spline = if closed {
