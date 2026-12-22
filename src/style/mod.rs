@@ -13,9 +13,7 @@ use bevy::render::render_resource::Face;
 use bevy_material::AlphaMode;
 
 #[cfg(feature = "pbr")]
-use crate::material::{
-    GradMeshMaterial, GradMeshExtension, presets,
-};
+use crate::material::{GradMeshExtension, GradMeshMaterial};
 use crate::mix_space::MixSpace;
 
 /// Blend mode for material rendering.
@@ -1389,60 +1387,42 @@ impl Style {
     /// encoded for the shader.
     #[cfg(feature = "pbr")]
     pub fn build(&self) -> GradMeshMaterial {
-        let mut material = self.build_base();
+        use bevy::pbr::StandardMaterial;
 
-        let uniforms = &mut material.extension.uniforms;
-        self.apply_height_bands(uniforms);
-        self.apply_color_ramp(uniforms);
-        if self.direction_space == DirectionSpace::Local {
-            uniforms.direction.w = 1.0;
-        }
-        if let Some(n) = self.noise {
-            uniforms.noise = crate::material::Vec4::new(n.scale, n.amount, 0.0, 0.0);
-        }
-        if self.pattern_space == DirectionSpace::World {
-            uniforms.noise.z = 1.0;
-        }
-        if let Some(st) = self.stripes {
-            uniforms.stripes = crate::material::Vec4::new(
-                st.direction.x,
-                st.direction.y,
-                st.direction.z,
-                st.frequency,
-            );
-            uniforms.stripes_amount =
-                crate::material::Vec4::new(st.amount, self.relief_strength, 0.0, 0.0);
-        } else if self.relief_strength > 0.0 {
-            uniforms.stripes_amount.y = self.relief_strength;
-        }
-        if let Some(r) = self.rim {
-            uniforms.rim =
-                crate::material::Vec4::new(r.color.red, r.color.green, r.color.blue, r.power);
-        }
-        if self.color_mode != ColorMode::Single && self.is_translucent() {
-            let a = self.color.alpha();
-            let sa = self.secondary_color.map_or(a, |c| c.alpha());
-            uniforms.color.w = a;
-            uniforms.secondary_color.w = sa;
-            if uniforms.flags.y == 0.0 {
-                uniforms.flags.y = 1.0;
-            }
-            material.base.alpha_mode = AlphaMode::Blend;
-            material.base.base_color = material.base.base_color.with_alpha(a);
-        }
+        let srgba = self.color.to_srgba();
+        let (r, g, b, a) = (srgba.red, srgba.green, srgba.blue, srgba.alpha);
+        let mut uniforms = self.build_uniforms();
+        // Always encode mix space in flags.w for 3D materials.
+        uniforms.flags.w = self.space.gpu_code();
 
-        if let Some(roughness) = self.perceptual_roughness {
-            material.base.perceptual_roughness = roughness;
+        let mut base = StandardMaterial {
+            base_color: bevy::color::Color::srgba(r, g, b, a).into(),
+            perceptual_roughness: self.perceptual_roughness.unwrap_or(0.7),
+            metallic: self.metallic,
+            unlit: self.unlit,
+            cull_mode: self.cull_mode,
+            ..StandardMaterial::default()
+        };
+
+        if let BlendMode::Additive = &self.blend_mode {
+            base.perceptual_roughness = self.perceptual_roughness.unwrap_or(0.3);
+            base.emissive = bevy::color::LinearRgba::rgb(r, g, b) * 2.5;
         }
-        material.base.metallic = self.metallic;
+        if self.color_mode == ColorMode::DualRadial && self.perceptual_roughness.is_none() {
+            base.perceptual_roughness = 0.3;
+        }
         if let Some(emissive) = self.emissive {
-            material.base.emissive = emissive;
+            base.emissive = emissive;
         }
-        material.base.unlit = self.unlit;
-        material.base.cull_mode = self.cull_mode;
-        // Encode mix space in flags.w
-        material.extension.uniforms.flags.w = self.space.gpu_code();
-        material
+        if self.is_translucent() {
+            base.alpha_mode = AlphaMode::Blend;
+            base.base_color = base.base_color.with_alpha(a);
+        }
+
+        GradMeshMaterial {
+            base,
+            extension: GradMeshExtension { uniforms },
+        }
     }
 
     /// Writes the height-band mode code, colours and heights into `uniforms`.
@@ -1478,12 +1458,33 @@ impl Style {
         uniforms.band_heights = Vec4::from_array(ramp.positions);
     }
 
+    /// Encodes an active [`Dash`] into `(flags.z, dash_vec4)` for the shader.
+    fn pack_dash(dash: &Dash, shape_type: ShapeType) -> (f32, crate::material::Vec4) {
+        let dash_type_code = match dash.style {
+            DashType::Normal => 0.0,
+            DashType::Chevron => 1.0,
+            DashType::Rounded => 2.0,
+        };
+        let shape_type_code = match shape_type {
+            ShapeType::Generic => 0.0,
+            ShapeType::Disc => 1.0,
+            ShapeType::Rectangle => 2.0,
+        };
+        let repeat_span = dash.count.max(1) as f32;
+        let gap_ratio = dash.spacing.clamp(0.0, 1.0);
+        let type_code = 0.1 + 0.3 * dash_type_code + 0.075 * dash.modifier.clamp(-1.0, 1.0);
+        (
+            shape_type_code,
+            crate::material::Vec4::new(repeat_span, type_code, gap_ratio, dash.offset),
+        )
+    }
+
     /// Builds the shader uniforms for this style without any `bevy_pbr` types.
     ///
     /// This is what the 2D materials use; it matches the uniforms that
     /// [`Style::build`] writes into the extended material.
     pub fn build_uniforms(&self) -> crate::material::GradMeshUniformBuffer {
-        use crate::material::{Vec4, presets};
+        use crate::material::{GradMeshUniformBuffer, Vec4};
 
         let srgba = self.color.to_srgba();
         let (r, g, b, a) = (srgba.red, srgba.green, srgba.blue, srgba.alpha);
@@ -1494,55 +1495,59 @@ impl Style {
 
         let mut uniforms = 'base: {
             if let Some(dash) = self.dash.as_ref().filter(|d| d.is_enabled()) {
-                let dash_type_code = match dash.style {
-                    DashType::Normal => 0,
-                    DashType::Chevron => 1,
-                    DashType::Rounded => 2,
-                };
-                let shape_type_code = match self.shape_type {
-                    ShapeType::Generic => 0,
-                    ShapeType::Disc => 1,
-                    ShapeType::Rectangle => 2,
-                };
-                break 'base presets::dashed(
-                    r,
-                    g,
-                    b,
-                    dash.count,
-                    dash.spacing,
-                    dash.offset,
-                    dash_type_code,
-                    dash.modifier,
-                    shape_type_code,
+                let (shape_type_code, dash_vec) = Self::pack_dash(dash, self.shape_type);
+                break 'base GradMeshUniformBuffer::new(
+                    Vec4::new(r, g, b, 1.0),
+                    Vec4::new(r, g, b, 1.0),
+                    Vec4::new(0.0, 1.0, 0.0, 0.0),
+                    Vec4::new(0.0, 0.0, shape_type_code, 0.0),
+                    dash_vec,
                 );
             }
             let mut u = match self.color_mode {
-                ColorMode::DualDirectional | ColorMode::DirectionalRamp => presets::dual_directional(
-                    [r, g, b],
-                    [sr, sg, sb],
-                    [self.direction.x, self.direction.y, self.direction.z],
-                ),
-                ColorMode::DualRadial | ColorMode::RadialRamp => {
-                    if a < 1.0 || sa < 1.0 {
-                        presets::dual_radial_alpha([r, g, b, a], [sr, sg, sb, sa])
-                    } else {
-                        presets::dual_radial([r, g, b], [sr, sg, sb])
-                    }
+                ColorMode::DualDirectional | ColorMode::DirectionalRamp => {
+                    let dir = self.direction.normalize_or(Vec3::Y);
+                    GradMeshUniformBuffer::new(
+                        Vec4::new(r, g, b, 1.0),
+                        Vec4::new(sr, sg, sb, 1.0),
+                        Vec4::new(dir.x, dir.y, dir.z, 0.0),
+                        Vec4::new(1.0, 0.0, 0.0, 0.0),
+                        Vec4::default(),
+                    )
                 }
-                ColorMode::Single | ColorMode::HeightBands => match &self.blend_mode {
-                    BlendMode::Opaque | BlendMode::Custom(_) => presets::opaque(r, g, b),
-                    BlendMode::Transparent => presets::transparent(r, g, b, a),
-                    BlendMode::Additive => presets::additive(r, g, b),
-                    BlendMode::Multiplicative => presets::multiplicative(r, g, b),
-                    BlendMode::Screen => presets::screen(r, g, b),
-                    BlendMode::Dither => presets::dither(r, g, b, a),
-                    BlendMode::Subtractive => presets::subtractive(r, g, b),
-                    BlendMode::Lighten => presets::lighten(r, g, b),
-                    BlendMode::ColorDodge => presets::color_dodge(r, g, b),
-                    BlendMode::LinearBurn => presets::linear_burn(r, g, b),
-                    BlendMode::ColorBurn => presets::color_burn(r, g, b),
-                    BlendMode::Darken => presets::darken(r, g, b),
-                },
+                ColorMode::DualRadial | ColorMode::RadialRamp => {
+                    let (ca, csa) = if a < 1.0 || sa < 1.0 { (a, sa) } else { (1.0, 1.0) };
+                    GradMeshUniformBuffer::new(
+                        Vec4::new(r, g, b, ca),
+                        Vec4::new(sr, sg, sb, csa),
+                        Vec4::new(0.0, 1.0, 0.0, 0.0),
+                        Vec4::new(2.0, 0.0, 0.0, 0.0),
+                        Vec4::default(),
+                    )
+                }
+                ColorMode::Single | ColorMode::HeightBands => {
+                    let (blend_code, alpha, extra_z) = match &self.blend_mode {
+                        BlendMode::Opaque | BlendMode::Custom(_) => (0.0, 1.0, 0.0),
+                        BlendMode::Transparent => (1.0, a, 0.0),
+                        BlendMode::Additive => (2.0, 1.0, 1.0),
+                        BlendMode::Multiplicative => (3.0, 1.0, 0.0),
+                        BlendMode::Screen => (4.0, 1.0, 0.0),
+                        BlendMode::Dither => (5.0, a, 0.0),
+                        BlendMode::Subtractive => (6.0, 1.0, 0.0),
+                        BlendMode::Lighten => (7.0, 1.0, 0.0),
+                        BlendMode::ColorDodge => (8.0, 1.0, 0.0),
+                        BlendMode::LinearBurn => (9.0, 1.0, 0.0),
+                        BlendMode::ColorBurn => (10.0, 1.0, 0.0),
+                        BlendMode::Darken => (11.0, 1.0, 0.0),
+                    };
+                    GradMeshUniformBuffer::new(
+                        Vec4::new(r, g, b, alpha),
+                        Vec4::new(r, g, b, alpha),
+                        Vec4::new(0.0, 1.0, 0.0, 0.0),
+                        Vec4::new(0.0, blend_code, extra_z, 0.0),
+                        Vec4::default(),
+                    )
+                }
             };
             if self.color_mode != ColorMode::Single {
                 u.flags.w = self.space.gpu_code();
@@ -1582,121 +1587,7 @@ impl Style {
         self.apply_color_ramp(&mut uniforms);
         uniforms
     }
-
-    #[cfg(feature = "pbr")]
-    fn build_base(&self) -> GradMeshMaterial {
-        use bevy::pbr::StandardMaterial;
-
-        // Extract color components using to_srgba() which handles all Color variants
-        let srgba = self.color.to_srgba();
-        let (r, g, b, a) = (srgba.red, srgba.green, srgba.blue, srgba.alpha);
-        let (sr, sg, sb, sa) = self.secondary_color.map_or((r, g, b, a), |c| {
-            let s = c.to_srgba();
-            (s.red, s.green, s.blue, s.alpha)
-        });
-
-        // Build uniforms based on color mode and blend mode
-        let uniforms = match self.color_mode {
-            ColorMode::DualDirectional | ColorMode::DirectionalRamp => presets::dual_directional(
-                [r, g, b],
-                [sr, sg, sb],
-                [self.direction.x, self.direction.y, self.direction.z],
-            ),
-            ColorMode::DualRadial | ColorMode::RadialRamp => {
-                if a < 1.0 || sa < 1.0 {
-                    presets::dual_radial_alpha([r, g, b, a], [sr, sg, sb, sa])
-                } else {
-                    presets::dual_radial([r, g, b], [sr, sg, sb])
-                }
-            }
-            ColorMode::Single | ColorMode::HeightBands => match &self.blend_mode {
-                BlendMode::Opaque => presets::opaque(r, g, b),
-                BlendMode::Transparent => presets::transparent(r, g, b, a),
-                BlendMode::Additive => presets::additive(r, g, b),
-                BlendMode::Multiplicative => presets::multiplicative(r, g, b),
-                BlendMode::Screen => presets::screen(r, g, b),
-                BlendMode::Dither => presets::dither(r, g, b, a),
-                BlendMode::Subtractive => presets::subtractive(r, g, b),
-                BlendMode::Lighten => presets::lighten(r, g, b),
-                BlendMode::ColorDodge => presets::color_dodge(r, g, b),
-                BlendMode::LinearBurn => presets::linear_burn(r, g, b),
-                BlendMode::ColorBurn => presets::color_burn(r, g, b),
-                BlendMode::Darken => presets::darken(r, g, b),
-                BlendMode::Custom(_) => presets::opaque(r, g, b),
-            },
-        };
-
-        // Apply dash pattern if set
-        let uniforms = if let Some(ref dash) = self.dash {
-            if dash.is_enabled() {
-                let dash_type_code = match dash.style {
-                    DashType::Normal => 0,
-                    DashType::Chevron => 1,
-                    DashType::Rounded => 2,
-                };
-                let shape_type_code = match self.shape_type {
-                    ShapeType::Generic => 0,
-                    ShapeType::Disc => 1,
-                    ShapeType::Rectangle => 2,
-                };
-                presets::dashed(
-                    r, g, b,
-                    dash.count, dash.spacing, dash.offset,
-                    dash_type_code, dash.modifier, shape_type_code,
-                )
-            } else {
-                uniforms
-            }
-        } else {
-            uniforms
-        };
-
-        // Build StandardMaterial base
-        let mut base = StandardMaterial {
-            base_color: bevy::color::Color::srgba(r, g, b, a).into(),
-            perceptual_roughness: self.perceptual_roughness.unwrap_or(0.7),
-            cull_mode: None,
-            ..StandardMaterial::default()
-        };
-
-        // Additive mode sets emissive glow
-        if let BlendMode::Additive = &self.blend_mode {
-            base.perceptual_roughness = 0.3;
-            base.emissive = bevy::color::LinearRgba::rgb(r, g, b) * 2.5;
-        }
-
-        // Dual radial uses lower roughness
-        if self.color_mode == ColorMode::DualRadial {
-            base.perceptual_roughness = 0.3;
-        }
-
-        // Translucent materials use alpha blending
-        if self.is_translucent() {
-            base.alpha_mode = AlphaMode::Blend;
-        }
-
-        GradMeshMaterial {
-            base,
-            extension: GradMeshExtension { uniforms },
-        }
-    }
 }
-
-/// The shader uniforms of a style, without any `bevy_pbr` types. Same as [`Style::build_uniforms`].
-impl From<&Style> for crate::material::GradMeshUniformBuffer {
-    fn from(style: &Style) -> Self {
-        style.build_uniforms()
-    }
-}
-
-/// The PBR material of a style. Same as [`Style::build`].
-#[cfg(feature = "pbr")]
-impl From<&Style> for GradMeshMaterial {
-    fn from(style: &Style) -> Self {
-        style.build()
-    }
-}
-
 
 #[cfg(test)]
 mod tests;

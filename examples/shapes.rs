@@ -6,9 +6,7 @@ mod common;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{
-    GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, dual_directional, opaque,
-};
+use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style};
 use common::screenshot::AutoScreenshotPlugin;
 
 
@@ -88,7 +86,7 @@ fn setup(
     let backdrop_mesh = meshes.add(Plane3d::new(Vec3::Z, Vec2::new(24.0, 16.0)));
     commands.spawn((
         Mesh3d(backdrop_mesh),
-        MeshMaterial3d(materials.add(opaque(0.12, 0.12, 0.15))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.12, 0.12, 0.15)).build())),
         Transform::from_translation(Vec3::new(0.0, 3.9, -0.8)),
         Name::new("Backdrop"),
     ));
@@ -140,21 +138,27 @@ fn setup(
     let flat_mats: Vec<_> = flat_shapes
         .iter()
         .map(|(_, _, color)| {
-            materials.add(dual_directional(
-                [color[0] * 0.65, color[1] * 0.65, color[2] * 0.65],
-                *color,
-                [0.0, 1.0, 0.0],
-            ))
+            materials.add(
+                Style::dual_directional(
+                    Color::srgb(color[0] * 0.65, color[1] * 0.65, color[2] * 0.65),
+                    Color::srgb(color[0], color[1], color[2]),
+                    Vec3::Y,
+                )
+                .build(),
+            )
         })
         .collect();
 
     // Helper to create a material with dual-directional gradient shading
     let mut mat = |r, g, b| -> Handle<GradMeshMaterial> {
-        materials.add(dual_directional(
-            [r * 0.7, g * 0.7, b * 0.7],
-            [r, g, b],
-            [0.0, 1.0, 0.0],
-        ))
+        materials.add(
+            Style::dual_directional(
+                Color::srgb(r * 0.7, g * 0.7, b * 0.7),
+                Color::srgb(r, g, b),
+                Vec3::Y,
+            )
+            .build(),
+        )
     };
 
     // Row 1: Basic shapes (y = 0.5)

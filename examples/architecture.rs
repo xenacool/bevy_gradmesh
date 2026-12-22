@@ -11,7 +11,7 @@ use bevy::render::RenderPlugin;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_gradmesh::{
     Anchor, DirectionSpace, GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, ShapePart,
-    Style, WallOpening, apply_box_projected_uvs, compute_analytic_tangents, opaque,
+    Style, WallOpening, apply_box_projected_uvs, compute_analytic_tangents,
 };
 use common::screenshot::{AutoScreenshotPlugin, spawn_world_label};
 
@@ -113,7 +113,7 @@ fn setup(
     // Ground plane
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(20.0)))),
-        MeshMaterial3d(materials.add(opaque(0.18, 0.2, 0.24))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.18, 0.2, 0.24)).build())),
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
 

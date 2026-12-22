@@ -55,7 +55,7 @@ fn morph() -> DeformationParams {
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{BatchRecorder, DeformationParams, ShapeDetail};
+# use bevy_gradmesh::{BatchRecorder, DeformationParams, Shape, ShapeDetail};
 # fn main() {}
 #[derive(Resource)]
 struct Recorder(BatchRecorder);
@@ -72,7 +72,7 @@ fn draw(
         DeformationParams::wobble(0.15, 3.0, 0.0)
     );
     recorder.set_position(Vec3::ZERO);
-    recorder.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+    recorder.draw(&Shape::sphere(0.5, ShapeDetail::Medium), [1.0, 0.0, 0.0, 1.0]);
 
     recorder.end();
     recorder.render_batches(&mut commands, meshes, None);

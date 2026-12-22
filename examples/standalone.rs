@@ -9,7 +9,7 @@ mod common;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{BatchRecorder, GradMeshPlugin, ShapeDetail, render_standalone_batches};
+use bevy_gradmesh::{BatchRecorder, GradMeshPlugin, Shape, ShapeDetail, render_standalone_batches};
 use common::screenshot::AutoScreenshotPlugin;
 
 
@@ -92,11 +92,14 @@ fn draw_standalone(
             let b = 0.4;
 
             if (x + z) % 2 == 0 {
-                recorder.0.sphere(0.45, ShapeDetail::Medium, [r, g, b, 1.0]);
-            } else {
                 recorder
                     .0
-                    .cuboid(Vec3::splat(0.7), 0.1, ShapeDetail::Low, [b, g, r, 1.0]);
+                    .draw(&Shape::sphere(0.45, ShapeDetail::Medium), [r, g, b, 1.0]);
+            } else {
+                recorder.0.draw(
+                    &Shape::cuboid(Vec3::splat(0.7), 0.1, ShapeDetail::Low),
+                    [b, g, r, 1.0],
+                );
             }
         }
     }

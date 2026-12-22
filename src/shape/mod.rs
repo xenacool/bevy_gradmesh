@@ -167,6 +167,65 @@ pub struct PartSpan {
 /// One piece of a [`Shape::compound`]: a shape placed by a transform, with an
 /// optional vertex tint and local [`Anchor`].
 ///
+/// Internal part stored inside [`ShapeKind::Compound`] so [`ShapeKind`] stays
+/// independent of [`Shape`] and [`ShapePart`].
+#[derive(Debug, Clone)]
+pub(super) struct CompoundPart {
+    pub(super) kind: ShapeKind,
+    pub(super) detail: ShapeDetail,
+    pub(super) transform: Transform,
+    pub(super) tint: Option<Color>,
+    pub(super) anchor: Anchor,
+}
+
+impl CompoundPart {
+    fn tint_bits(&self) -> Option<[u32; 4]> {
+        self.tint.map(|c| c.to_srgba().to_f32_array().map(f32::to_bits))
+    }
+
+    fn transform_bits(&self) -> [u32; 10] {
+        transform_bits(&self.transform)
+    }
+}
+
+impl PartialEq for CompoundPart {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.detail == other.detail
+            && self.transform_bits() == other.transform_bits()
+            && self.tint_bits() == other.tint_bits()
+            && self.anchor == other.anchor
+    }
+}
+
+impl Eq for CompoundPart {}
+
+impl std::hash::Hash for CompoundPart {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        self.detail.hash(state);
+        self.transform_bits().hash(state);
+        self.tint_bits().hash(state);
+        self.anchor.hash(state);
+    }
+}
+
+fn transform_bits(t: &Transform) -> [u32; 10] {
+    let r = t.rotation.to_array();
+    [
+        t.translation.x.to_bits(),
+        t.translation.y.to_bits(),
+        t.translation.z.to_bits(),
+        r[0].to_bits(),
+        r[1].to_bits(),
+        r[2].to_bits(),
+        r[3].to_bits(),
+        t.scale.x.to_bits(),
+        t.scale.y.to_bits(),
+        t.scale.z.to_bits(),
+    ]
+}
+
 /// The tint multiplies the part's gradient colour (via vertex colours), so every
 /// part keeps its own gradient while the compound stays a single mesh.
 #[derive(Debug, Clone)]
@@ -231,20 +290,7 @@ impl ShapePart {
     }
 
     fn transform_bits(&self) -> [u32; 10] {
-        let t = &self.transform;
-        let r = t.rotation.to_array();
-        [
-            t.translation.x.to_bits(),
-            t.translation.y.to_bits(),
-            t.translation.z.to_bits(),
-            r[0].to_bits(),
-            r[1].to_bits(),
-            r[2].to_bits(),
-            r[3].to_bits(),
-            t.scale.x.to_bits(),
-            t.scale.y.to_bits(),
-            t.scale.z.to_bits(),
-        ]
+        transform_bits(&self.transform)
     }
 }
 
@@ -845,7 +891,7 @@ pub(super) enum ShapeKind {
         roundness: f32,
     },
     /// Several shapes merged into one mesh.
-    Compound { parts: Vec<ShapePart> },
+    Compound { parts: Vec<CompoundPart> },
     /// Profile of (radius, height) points revolved around Y.
     Lathe { profile: Vec<Vec2>, segments: u32 },
     /// Flat thick polyline in the XY plane.
@@ -918,7 +964,7 @@ impl ShapeKind {
             | Self::Polyline2D { .. }
             | Self::Ribbon2D { .. }
             | Self::Bezier2D { .. } => true,
-            Self::Compound { parts } => parts.iter().all(|p| p.shape.kind.is_flat()),
+            Self::Compound { parts } => parts.iter().all(|p| p.kind.is_flat()),
             _ => false,
         }
     }
@@ -980,6 +1026,63 @@ impl std::error::Error for SdfConvertError {
 impl From<crate::SdfPolygonError> for SdfConvertError {
     fn from(e: crate::SdfPolygonError) -> Self {
         Self::Polygon(e)
+    }
+}
+
+impl Shape {
+    /// Merges `parts` into one mesh (one draw call).
+    ///
+    /// Each part is built, moved by its transform and tinted with its optional
+    /// colour (applied as vertex colours that multiply the gradient). The compound
+    /// is `Hash + Eq`, so it can be cached like any other shape.
+    pub fn compound(parts: Vec<ShapePart>) -> Self {
+        Self {
+            kind: ShapeKind::Compound {
+                parts: parts
+                    .into_iter()
+                    .map(|p| CompoundPart {
+                        kind: p.shape.kind,
+                        detail: p.shape.detail,
+                        transform: p.transform,
+                        tint: p.tint,
+                        anchor: p.anchor,
+                    })
+                    .collect(),
+            },
+            detail: ShapeDetail::default(),
+        }
+    }
+
+    /// Builds a compound mesh from `parts` and returns `(Mesh, Vec<PartSpan>)`
+    /// with per-part vertex/index ranges and transformed bounds.
+    ///
+    /// Pass `coplanar_epsilon = Some(1e-4)` to nudge flush overlapping faces across
+    /// distinct parts along their outward normal to prevent depth-buffer z-fighting.
+    pub fn build_compound_with_parts(
+        parts: &[ShapePart],
+        coplanar_epsilon: Option<f32>,
+    ) -> (Mesh, Vec<PartSpan>) {
+        let built: Vec<_> = parts
+            .iter()
+            .map(|p| (p.shape.build(), p.effective_transform(), p.tint))
+            .collect();
+        builders::merge_compound_parts(&built, coplanar_epsilon)
+    }
+
+    /// Proves that this shape is flat, returning a [`FlatShape`] on which the
+    /// 2D conversions ([`FlatShape::build_2d`], [`FlatShape::bounds_2d`],
+    /// [`FlatShape::sdf_2d`]) exist.
+    ///
+    /// Flat shapes are the 2D primitives (rectangle, disc, ellipse, polygon,
+    /// rims, star, ring, wedge, arbitrary polygon), extruded polygons (drawn
+    /// without depth), 2D polylines and Bézier curves, and compounds made only
+    /// of flat parts.
+    pub fn as_flat(&self) -> Result<FlatShape<'_>, NotFlat> {
+        if self.kind.is_flat() {
+            Ok(FlatShape { shape: self })
+        } else {
+            Err(NotFlat)
+        }
     }
 }
 
@@ -1240,7 +1343,7 @@ impl ShapeKey for SweepOptions {
     }
 }
 
-impl_std_shape_key!(bool, u32, u64, UVec2, ShapePart);
+impl_std_shape_key!(bool, u32, u64, UVec2, CompoundPart);
 
 impl<T: ShapeKey> ShapeKey for Vec<T> {
     fn key_eq(&self, other: &Self) -> bool {

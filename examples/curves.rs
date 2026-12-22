@@ -92,9 +92,7 @@ fn add_gradient(
             MixSpace::default(),
             None,
         ),
-        origin,
-        Quat::IDENTITY,
-        Vec3::ONE,
+        Transform::from_translation(origin),
         bevy_gradmesh::RenderState::default(),
     );
 }
@@ -121,9 +119,7 @@ fn setup(mut commands: Commands, meshes: ResMut<Assets<Mesh>>) {
             MixSpace::default(),
             None,
         ),
-        Vec3::new(0.0, -0.01, 0.0),
-        Quat::IDENTITY,
-        Vec3::ONE,
+        Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
         bevy_gradmesh::RenderState::default(),
     );
 

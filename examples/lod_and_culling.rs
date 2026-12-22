@@ -13,7 +13,8 @@ mod common;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy_gradmesh::{
-    BatchRecorder, GradMeshMaterial, GradMeshPlugin, InstancedStats, LodConfig, ShapeDetail, opaque,
+    BatchRecorder, GradMeshMaterial, GradMeshPlugin, InstancedStats, LodConfig, Shape, ShapeDetail,
+    Style,
 };
 use common::screenshot::AutoScreenshotPlugin;
 
@@ -103,7 +104,7 @@ fn setup(
     // Ground plane extending down the field.
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::new(26.0, 34.0)))),
-        MeshMaterial3d(materials.add(opaque(0.09, 0.11, 0.15))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.09, 0.11, 0.15)).build())),
         Transform::from_xyz(0.0, -0.65, -20.0),
     ));
 
@@ -169,9 +170,13 @@ fn draw_field(
 
             recorder.0.set_position(Vec3::new(x, y, z));
             if (row + col) % 2 == 0 {
-                recorder.0.sphere(0.62, ShapeDetail::High, color);
+                recorder
+                    .0
+                    .draw(&Shape::sphere(0.62, ShapeDetail::High), color);
             } else {
-                recorder.0.capsule(0.4, 0.75, ShapeDetail::High, color);
+                recorder
+                    .0
+                    .draw(&Shape::capsule(0.4, 0.75, ShapeDetail::High), color);
             }
         }
     }

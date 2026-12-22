@@ -10,12 +10,12 @@ The root issue: **ExtendedMaterial inherits the entire PBR pipeline**, including
 
 ## The Standalone Pipeline
 
-The standalone pipeline (`StandaloneRenderPlugin`) bypasses Bevy's PBR system entirely. It uses a pure WGSL shader (`standalone.wgsl`) with no Bevy PBR imports, where all material variation comes from per-instance vertex attributes rather than shader specialization.
+The standalone pipeline (`StandaloneRenderPlugin`) bypasses Bevy's PBR system entirely. It uses a pure WGSL shader (`standalone.wgsl`) with no Bevy PBR imports, driving all material variation from per-instance vertex attributes to avoid shader specialization.
 
-### Key Benefits
+### Benefits
 
 - **Zero descriptor pool pressure** - One pipeline, one bind group layout, one descriptor set
-- **No PBR overhead** - No prepass, no shadows, no deferred rendering
+- **Zero PBR overhead**: skips prepass, shadows, and deferred rendering.
 - **Mobile-friendly** - Works on Mali-G715, Adreno, and any GPU with limited descriptor pool capacity
 - **Faster compilation** - One shader pipeline instead of N specializations
 
@@ -47,18 +47,19 @@ To use the standalone pipeline for rendering, use `render_standalone_batches()` 
 
 ```rust
 # use bevy::prelude::*;
-use bevy_gradmesh::{BatchRecorder, ShapeDetail, render_standalone_batches};
+use bevy_gradmesh::{BatchRecorder, Shape, ShapeDetail, render_standalone_batches};
 # fn main() {}
 
 fn render(mut commands: Commands, meshes: ResMut<Assets<Mesh>>) {
     let mut recorder = BatchRecorder::new();
     recorder.begin();
+    let sphere = Shape::sphere(0.5, ShapeDetail::Medium);
 
     recorder.set_position(Vec3::ZERO);
-    recorder.sphere(0.5, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+    recorder.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
 
     recorder.set_position(Vec3::X);
-    recorder.sphere(0.5, ShapeDetail::Medium, [0.0, 1.0, 0.0, 1.0]);
+    recorder.draw(&sphere, [0.0, 1.0, 0.0, 1.0]);
 
     // Use standalone pipeline - no PBR, no descriptor pool pressure
     recorder.end();
@@ -89,4 +90,4 @@ fn render(mut commands: Commands, meshes: ResMut<Assets<Mesh>>) {
 - No PBR lighting or shadows
 - No deferred rendering support
 - No meshlet support
-- Gradients use world-space axes but are measured from each instance's origin and scaled to the shape's extent (`direction.w`, filled in by `BatchRecorder`), so every shape shows its full blend wherever it sits. Hand-built `InstanceProperties` with `direction.w = 0` are treated as a unit shape
+- Gradients use world-space axes, measured from each instance's origin and scaled to the shape's extent (`direction.w`, filled in by `BatchRecorder`). Every shape shows its full blend wherever it sits; hand-built `InstanceProperties` with `direction.w = 0` are treated as unit-sized shapes.

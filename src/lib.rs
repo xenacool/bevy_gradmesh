@@ -7,7 +7,7 @@
 //!
 //! ```ignore
 //! use bevy::prelude::*;
-//! use bevy_gradmesh::{GradMeshPlugin, Shape, ShapeDetail, dual_directional};
+//! use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style};
 //!
 //! fn main() {
 //!     App::new()
@@ -16,10 +16,20 @@
 //!         .add_systems(Startup, |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>,
 //!                                  mut materials: ResMut<Assets<GradMeshMaterial>>| {
 //!             // Camera
-//!             commands.spawn(Camera3d::from_transform(Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y)));
+//!             commands.spawn((
+//!                 Camera3d::default(),
+//!                 Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+//!             ));
 //!             // Shape
 //!             let mesh = meshes.add(Shape::sphere(1.0, ShapeDetail::Medium).build());
-//!             let mat = materials.add(dual_directional([0.2, 0.2, 0.4], [0.8, 0.6, 1.0], [0.0, 1.0, 0.0]));
+//!             let mat = materials.add(
+//!                 Style::dual_directional(
+//!                     Color::srgb(0.2, 0.2, 0.4),
+//!                     Color::srgb(0.8, 0.6, 1.0),
+//!                     Vec3::Y,
+//!                 )
+//!                 .build(),
+//!             );
 //!             commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat)));
 //!         })
 //!         .run();
@@ -30,7 +40,7 @@
 //!
 //! - **Material** (`GradMeshMaterial`): lit 3D with full PBR, shadows, and picking.
 //! - **Instanced** (`BatchRecorder`, `RetainedWorld`): thousands of shapes in one draw call.
-//! - **Standalone** (`StandaloneRenderPlugin`): unlit 3D without `bevy_pbr` — one shader, one bind group.
+//! - **Standalone** (`StandaloneRenderPlugin`): unlit 3D without `bevy_pbr` (one shader, one bind group).
 //! - **Mesh2d** (`GradMeshMaterial2d`): flat 2D shapes via `Shape::build_2d()` and `Camera2d`.
 //! - **SDF 2D** (`SdfMaterial2d`): discs, ellipses, rounded rectangles, polygons and stars drawn
 //!   from a signed distance field on a single shared quad.
@@ -75,17 +85,14 @@ pub use batch::{
 pub use deformation::{Deformation, DeformationParams, DeformationType};
 pub use immediate::{BillboardMode, DepthTest, DepthWrite, RenderState};
 #[cfg(feature = "pbr")]
-pub use immediate::{
-    ImmediateRecorder, imm_additive, imm_dual_directional, imm_opaque, imm_transparent,
-};
+pub use immediate::ImmediateRecorder;
 #[cfg(feature = "pbr")]
 pub use instanced_render::{InstancedBatchData, InstancedRenderPlugin};
 pub use lod::{LOD_EXTREME, LOD_HIGH, LOD_LOW, LOD_MEDIUM, LOD_MINIMAL, LodConfig, LodResult};
 #[cfg(feature = "pbr")]
 pub use material::{
-    GradMeshExtension, GradMeshMaterial, additive, dashed, dither, dual_directional, dual_radial,
-    dual_radial_alpha, gradmesh_to_standard, multiplicative, opaque, screen, transparent,
-    with_gradient_bounds, with_mix_space,
+    GradMeshExtension, GradMeshMaterial, gradmesh_to_standard, with_gradient_bounds,
+    with_mix_space,
 };
 pub use material::Vec4;
 #[cfg(feature = "pbr")]

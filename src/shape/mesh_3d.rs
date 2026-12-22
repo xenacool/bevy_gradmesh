@@ -543,7 +543,8 @@ pub(super) fn rounded_box_round_point(cube_point: &Vec3, radii: &Vec3, face_norm
     (position, normal)
 }
 
-pub(super) fn build_cylinder(radius: f32, height: f32, _roundness: f32, detail: ShapeDetail) -> Mesh {
+pub(super) fn build_cylinder(spec: PolyPrismSpec) -> Mesh {
+    let (radius, height, detail) = (spec.radius, spec.height, spec.detail);
     let segments = detail.segments() as usize;
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
@@ -632,7 +633,8 @@ pub(super) fn build_cylinder(radius: f32, height: f32, _roundness: f32, detail: 
     build_mesh(vertices, normals, uvs, indices)
 }
 
-pub(super) fn build_cone(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
+pub(super) fn build_cone(spec: PolyPrismSpec) -> Mesh {
+    let (radius, height, detail) = (spec.radius, spec.height, spec.detail);
     let segments = detail.segments() as usize;
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
@@ -702,7 +704,8 @@ pub(super) fn build_cone(radius: f32, height: f32, detail: ShapeDetail) -> Mesh 
     build_mesh(vertices, normals, uvs, indices)
 }
 
-pub(super) fn build_capsule(radius: f32, height: f32, detail: ShapeDetail) -> Mesh {
+pub(super) fn build_capsule(spec: PolyPrismSpec) -> Mesh {
+    let (radius, height, detail) = (spec.radius, spec.height, spec.detail);
     let segments = detail.segments() as usize;
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
@@ -1184,51 +1187,44 @@ pub(super) fn tapered_core(apothem: f32, height: f32, roundness: f32) -> (Vec<(f
     )
 }
 
-pub(super) fn build_rounded_cone(radius: f32, height: f32, roundness: f32, detail: ShapeDetail) -> Mesh {
-    let (core, rho) = tapered_core(radius, height, roundness);
-    build_rounded_loft(detail.segments() as usize, true, &core, rho, detail)
+#[derive(Clone, Copy)]
+pub(super) struct PolyPrismSpec {
+    pub(super) sides: u32,
+    pub(super) radius: f32,
+    pub(super) height: f32,
+    pub(super) roundness: f32,
+    pub(super) detail: ShapeDetail,
 }
 
-pub(super) fn build_rounded_pyramid(
-    sides: u32,
-    radius: f32,
-    height: f32,
-    roundness: f32,
-    detail: ShapeDetail,
-) -> Mesh {
-    let sides = sides.max(3) as usize;
-    let apothem = radius * (PI / sides as f32).cos();
-    let (core, rho) = tapered_core(apothem, height, roundness);
-    build_rounded_loft(sides, false, &core, rho, detail)
+pub(super) fn build_rounded_cone(spec: PolyPrismSpec) -> Mesh {
+    let (core, rho) = tapered_core(spec.radius, spec.height, spec.roundness);
+    build_rounded_loft(spec.detail.segments() as usize, true, &core, rho, spec.detail)
 }
 
-pub(super) fn build_rounded_prism(
-    sides: u32,
-    radius: f32,
-    height: f32,
-    roundness: f32,
-    detail: ShapeDetail,
-) -> Mesh {
-    let sides = sides.max(3) as usize;
-    let apothem = radius * (PI / sides as f32).cos();
-    let half = height / 2.0;
-    let rho = roundness.clamp(0.0, 1.0) * apothem.min(half);
+pub(super) fn build_rounded_pyramid(spec: PolyPrismSpec) -> Mesh {
+    let sides = spec.sides.max(3) as usize;
+    let apothem = spec.radius * (PI / sides as f32).cos();
+    let (core, rho) = tapered_core(apothem, spec.height, spec.roundness);
+    build_rounded_loft(sides, false, &core, rho, spec.detail)
+}
+
+pub(super) fn build_rounded_prism(spec: PolyPrismSpec) -> Mesh {
+    let sides = spec.sides.max(3) as usize;
+    let apothem = spec.radius * (PI / sides as f32).cos();
+    let half = spec.height / 2.0;
+    let rho = spec.roundness.clamp(0.0, 1.0) * apothem.min(half);
     let (cx, cy) = ((apothem - rho).max(0.0), (half - rho).max(0.0));
     let core = [(0.0, -cy), (cx, -cy), (cx, cy), (0.0, cy)];
-    build_rounded_loft(sides, false, &core, rho, detail)
+    build_rounded_loft(sides, false, &core, rho, spec.detail)
 }
 
-pub(super) fn build_regular_prism(
-    sides: u32,
-    radius: f32,
-    height: f32,
-    roundness: f32,
-    detail: ShapeDetail,
-) -> Mesh {
-    if roundness > 0.0 {
-        return build_rounded_prism(sides, radius, height, roundness, detail);
+pub(super) fn build_regular_prism(spec: PolyPrismSpec) -> Mesh {
+    if spec.roundness > 0.0 {
+        return build_rounded_prism(spec);
     }
-    let sides = sides.max(3) as usize;
+    let sides = spec.sides.max(3) as usize;
+    let radius = spec.radius;
+    let height = spec.height;
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
@@ -1316,7 +1312,8 @@ pub(super) fn build_regular_prism(
     build_mesh(vertices, normals, uvs, indices)
 }
 
-pub(super) fn build_pyramid(sides: u32, radius: f32, height: f32, _detail: ShapeDetail) -> Mesh {
+pub(super) fn build_pyramid(spec: PolyPrismSpec) -> Mesh {
+    let (sides, radius, height) = (spec.sides, spec.radius, spec.height);
     let sides = sides.max(3) as usize;
     let mut vertices = Vec::new();
     let mut normals = Vec::new();

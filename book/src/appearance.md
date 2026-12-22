@@ -61,7 +61,7 @@ fn still() -> AppearanceSnapshot {
 
 ```rust
 # use bevy::prelude::*;
-# use bevy_gradmesh::{AppearanceSnapshot, BatchRecorder, ShapeDetail};
+# use bevy_gradmesh::{AppearanceSnapshot, BatchRecorder, Shape, ShapeDetail};
 # fn main() {}
 #[derive(Resource)]
 struct Recorder(BatchRecorder);
@@ -73,6 +73,7 @@ fn draw(
 ) {
     let recorder = &mut recorder.0;
     recorder.begin();
+    let sphere = Shape::sphere(0.3, ShapeDetail::Medium);
 
     for i in 0..50 {
         recorder.set_position(Vec3::new(
@@ -86,7 +87,7 @@ fn draw(
             AppearanceSnapshot::color_pulse(2.0, i as f32 / 50.0)
         );
 
-        recorder.sphere(0.3, ShapeDetail::Medium, [1.0, 0.0, 0.0, 1.0]);
+        recorder.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
     }
 
     recorder.end();

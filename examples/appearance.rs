@@ -11,8 +11,7 @@ mod common;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy_gradmesh::{
-    AppearanceSnapshot, BatchRecorder, GradMeshMaterial, GradMeshPlugin, MixSpace, ShapeDetail,
-    opaque,
+    AppearanceSnapshot, BatchRecorder, GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style,
 };
 use common::screenshot::{AutoScreenshotPlugin, spawn_world_label};
 
@@ -90,7 +89,7 @@ fn setup(
 ) {
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::new(14.0, 5.0)))),
-        MeshMaterial3d(materials.add(opaque(0.1, 0.1, 0.13))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.1, 0.1, 0.13)).build())),
         Transform::from_translation(Vec3::new(0.0, -0.55, 0.0)),
     ));
     commands.spawn((
@@ -135,18 +134,16 @@ fn draw(
             recorder.set_position(Vec3::new(left + column as f32 * SPACING, 0.0, row_z(row)));
             recorder.set_appearance(appearance(phase));
             let direction = if row == GRADIENT_ROW {
-                [1.0, 0.0, 0.0]
+                Vec3::X
             } else {
-                [0.0, 1.0, 0.0]
+                Vec3::Y
             };
-            recorder.sphere_dual_directional(
-                0.5,
-                ShapeDetail::Medium,
-                [0.9, 0.15, 0.2],
-                [0.2, 0.75, 0.95],
+            let style = Style::dual_directional(
+                Color::srgb(0.9, 0.15, 0.2),
+                Color::srgb(0.2, 0.75, 0.95),
                 direction,
-                MixSpace::default(),
             );
+            recorder.draw_styled(&Shape::sphere(0.5, ShapeDetail::Medium), &style);
         }
     }
     recorder.end();

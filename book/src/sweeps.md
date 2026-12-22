@@ -152,7 +152,7 @@ your code.
 
 Options:
 
-* `closed` joins the last point to the first (no caps, no seam). A closed sweep
+* `closed` joins the last point to the first, omitting end caps and seams. A closed sweep
   never shows a seam: a fractional `twist` is rounded to the nearest whole turn,
   and a `roll_along` that does not return to its start (modulo a whole turn) has
   the difference spread evenly along the loop.
@@ -242,8 +242,8 @@ fn wall_options() -> SweepOptions {
 ```
 
 An opening is a real hole through the wall, with sill, lintel and jamb faces on
-the inside. Its `outline` is in **wall-face coordinates**, not in the profile
-plane: `x` runs `0..1` over the opening's `t` range (a ratio of the path length)
+the inside. Its `outline` is in **wall-face coordinates** (separate from the profile
+plane): `x` runs `0..1` over the opening's `t` range (a ratio of the path length)
 and `y` is the height above the profile origin. An outline that reaches the
 profile's lowest height cuts the wall open at the bottom (a gate); one that stays
 inside makes a window. Outlines should be convex or cross every vertical line at
@@ -306,8 +306,8 @@ holds from its height up to the next band, with a hard step and no blending. At
 most four bands fit (given more, the four lowest are kept and a warning is
 logged, the same in every build); they are sorted by height, and a fragment below
 the first band takes the first colour. The bands are material floats, so raising terrain does not mean
-re-baking vertex colours. They work on the material path only, not on the
-instanced, standalone or Mesh2d paths.
+re-baking vertex colours. Height bands work only on the material path; the
+instanced, standalone, and Mesh2d paths ignore them.
 
 To state the heights as fractions of a shape's own height, so that re-scaling the
 land keeps the look, use `with_height_bands_on`:

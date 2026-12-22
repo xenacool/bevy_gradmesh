@@ -14,7 +14,7 @@ mod common;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, opaque};
+use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style};
 use common::screenshot::AutoScreenshotPlugin;
 
 
@@ -90,7 +90,7 @@ fn setup(
     let backdrop_mesh = meshes.add(Plane3d::new(Vec3::Z, Vec2::new(16.0, 8.0)));
     commands.spawn((
         Mesh3d(backdrop_mesh),
-        MeshMaterial3d(materials.add(opaque(0.12, 0.12, 0.15))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.12, 0.12, 0.15)).build())),
         Transform::from_translation(Vec3::new(0.0, 0.5, -1.5)),
         Name::new("Backdrop"),
     ));
@@ -107,7 +107,9 @@ fn spawn_morphed(
     let mesh = meshes.add(shape.build());
     commands.spawn((
         Mesh3d(mesh),
-        MeshMaterial3d(materials.add(opaque(color[0], color[1], color[2]))),
+        MeshMaterial3d(
+            materials.add(Style::opaque(Color::srgb(color[0], color[1], color[2])).build()),
+        ),
         Transform::from_translation(position),
         LerpMarker,
         Name::new("Morphed shape"),

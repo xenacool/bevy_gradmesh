@@ -2,6 +2,7 @@
 
 - [Introduction](./introduction.md)
 - [Getting Started](./getting-started.md)
+- [Migrating from 0.3 to 0.4](./migration.md)
 - [Shapes](./shapes.md)
 - [Styles & Materials](./styles.md)
 - [Composing Shapes, 2D and Ghost Previews](./composition.md)

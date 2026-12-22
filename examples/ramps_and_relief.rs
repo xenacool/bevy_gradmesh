@@ -7,7 +7,7 @@ mod common;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy_gradmesh::{
-    DirectionSpace, GradMeshMaterial, GradMeshPlugin, MixSpace, Shape, ShapeDetail, Style, opaque,
+    DirectionSpace, GradMeshMaterial, GradMeshPlugin, MixSpace, Shape, ShapeDetail, Style,
 };
 use common::screenshot::{AutoScreenshotPlugin, spawn_world_label};
 
@@ -81,7 +81,7 @@ fn setup(
     // Backdrop
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::new(Vec3::Z, Vec2::new(24.0, 14.0)))),
-        MeshMaterial3d(materials.add(opaque(0.11, 0.12, 0.16))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.11, 0.12, 0.16)).build())),
         Transform::from_xyz(0.0, 0.0, -2.0),
     ));
 

@@ -10,8 +10,8 @@ mod common;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy_gradmesh::{
-    BillboardMode, GradMeshMaterial, GradMeshPlugin, ImmediateRecorder, ShapeDetail, imm_additive,
-    imm_dual_directional, imm_opaque, imm_transparent, opaque,
+    BillboardMode, BlendMode, GradMeshMaterial, GradMeshPlugin, ImmediateRecorder, Shape,
+    ShapeDetail, Style,
 };
 use common::screenshot::AutoScreenshotPlugin;
 
@@ -95,7 +95,7 @@ fn setup(
     let ground = meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(26.0)));
     commands.spawn((
         Mesh3d(ground),
-        MeshMaterial3d(materials.add(opaque(0.1, 0.1, 0.12))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.1, 0.1, 0.12)).build())),
         Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
     ));
 
@@ -176,16 +176,15 @@ fn draw_immediate(
 
         let hue = i as f32 / particle_count as f32;
         let color = hsl_to_rgb(hue, 0.8, 0.6);
-        let mat = imm_opaque(color[0], color[1], color[2]);
+        let mat = Style::opaque(Color::srgb(color[0], color[1], color[2])).build();
 
         rec.set_position(Vec3::new(x, y, z));
         rec.set_scale(Vec3::splat(0.08 + (t.sin() * 0.5 + 0.5) * 0.04));
-        rec.sphere(
+        rec.draw(
             &mut commands,
             &mut meshes,
             &mut materials,
-            0.5,
-            ShapeDetail::Low,
+            &Shape::sphere(0.5, ShapeDetail::Low),
             mat,
         );
     }
@@ -197,55 +196,48 @@ fn draw_immediate(
     rec.set_scale(Vec3::ONE);
 
     // Base cuboid
-    rec.cuboid(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        Vec3::splat(0.6),
-        0.0,
-        ShapeDetail::Low,
-        imm_opaque(0.3, 0.5, 0.9),
+        &Shape::cuboid(Vec3::splat(0.6), 0.0, ShapeDetail::Low),
+        Style::opaque(Color::srgb(0.3, 0.5, 0.9)).build(),
     );
 
     // Push and offset for child
     rec.push_state();
     rec.set_position(base + Vec3::new(0.0, 0.5, 0.0));
     rec.set_rotation(Quat::from_rotation_y(t * 0.8));
-    rec.cuboid(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        Vec3::splat(0.4),
-        0.1,
-        ShapeDetail::Low,
-        imm_opaque(0.9, 0.5, 0.3),
+        &Shape::cuboid(Vec3::splat(0.4), 0.1, ShapeDetail::Low),
+        Style::opaque(Color::srgb(0.9, 0.5, 0.3)).build(),
     );
 
     // Push again for grandchild
     rec.push_state();
     rec.set_position(base + Vec3::new(0.0, 0.9, 0.0));
     rec.set_rotation(Quat::from_rotation_x(t * 1.2));
-    rec.sphere(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.2,
-        ShapeDetail::Low,
-        imm_opaque(0.3, 0.9, 0.5),
+        &Shape::sphere(0.2, ShapeDetail::Low),
+        Style::opaque(Color::srgb(0.3, 0.9, 0.5)).build(),
     );
     rec.pop_state(); // Back to child level
 
     // Another child at same level
     rec.set_position(base + Vec3::new(0.5, 0.5, 0.0));
     rec.set_rotation(Quat::from_rotation_z(t * 0.6));
-    rec.cone(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.15,
-        0.4,
-        ShapeDetail::Low,
-        imm_opaque(0.9, 0.3, 0.6),
+        &Shape::cone(0.15, 0.4, ShapeDetail::Low),
+        Style::opaque(Color::srgb(0.9, 0.3, 0.6)).build(),
     );
     rec.pop_state(); // Back to base level
 
@@ -254,47 +246,46 @@ fn draw_immediate(
 
     // FaceCameraY disc
     rec.set_position(bill_pos + Vec3::new(-0.8, 0.0, 0.0));
-    rec.disc(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.4,
-        imm_opaque(0.3, 0.8, 0.9),
+        &Shape::disc(0.4, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(0.3, 0.8, 0.9)).build(),
         BillboardMode::FaceCameraY,
     );
 
     // FaceCamera disc
     rec.set_position(bill_pos + Vec3::new(0.0, 0.0, 0.0));
-    rec.disc(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.4,
-        imm_opaque(0.9, 0.4, 0.7),
+        &Shape::disc(0.4, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(0.9, 0.4, 0.7)).build(),
         BillboardMode::FaceCamera,
     );
 
     // No billboard disc (flat, facing +Z)
     rec.set_position(bill_pos + Vec3::new(0.8, 0.0, 0.0));
-    rec.disc(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.4,
-        imm_opaque(0.4, 0.9, 0.4),
+        &Shape::disc(0.4, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(0.4, 0.9, 0.4)).build(),
         BillboardMode::None,
     );
 
     // Animated billboard ring
     rec.set_position(bill_pos + Vec3::new(0.0, 1.2, 0.0));
     rec.set_scale(Vec3::splat(1.0 + t.sin() * 0.2));
-    rec.disc_rim(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.3,
-        0.05,
-        imm_opaque(0.9, 0.8, 0.2),
+        &Shape::disc_rim(0.3, 0.05, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(0.9, 0.8, 0.2)).build(),
         BillboardMode::FaceCamera,
     );
 
@@ -307,7 +298,7 @@ fn draw_immediate(
         line_base + Vec3::new(-0.6, 0.0, 0.0),
         line_base + Vec3::new(0.6, 0.0, 0.0),
     ];
-    let line_mat = || imm_opaque(0.3, 0.7, 0.9);
+    let line_mat = || Style::opaque(Color::srgb(0.3, 0.7, 0.9)).build();
     rec.line_3d(
         &mut commands,
         &mut meshes,
@@ -346,7 +337,7 @@ fn draw_immediate(
         let r2 = 0.8 - (i + 1) as f32 * 0.05;
         let p1 = spiral_center + Vec3::new(a1.cos() * r1, a1.sin() * r1, 0.0);
         let p2 = spiral_center + Vec3::new(a2.cos() * r2, a2.sin() * r2, 0.0);
-        let spiral_mat = imm_opaque(0.9, 0.5, 0.2);
+        let spiral_mat = Style::opaque(Color::srgb(0.9, 0.5, 0.2)).build();
         rec.line_3d(
             &mut commands,
             &mut meshes,
@@ -364,37 +355,42 @@ fn draw_immediate(
     // Background layer - large transparent disc
     rec.set_position(layer_base + Vec3::new(0.0, 0.3, 0.0));
     rec.set_scale(Vec3::splat(1.5));
-    rec.disc(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.5,
-        imm_transparent(0.2, 0.3, 0.6, 0.3),
+        &Shape::disc(0.5, ShapeDetail::Medium),
+        Style::transparent(Color::srgba(0.2, 0.3, 0.6, 0.3)).build(),
         BillboardMode::FaceCamera,
     );
 
     // Middle layer - sphere
     rec.set_position(layer_base + Vec3::new(0.0, 0.3, 0.0));
     rec.set_scale(Vec3::ONE);
-    rec.sphere(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.3,
-        ShapeDetail::High,
-        imm_dual_directional([0.5, 0.2, 0.15], [0.96, 0.8, 0.69], [0.0, 1.0, 0.0]),
+        &Shape::sphere(0.3, ShapeDetail::High),
+        Style::dual_directional(
+            Color::srgb(0.5, 0.2, 0.15),
+            Color::srgb(0.96, 0.8, 0.69),
+            Vec3::Y,
+        )
+        .build(),
     );
 
     // Overlay layer - small additive glow
     rec.set_position(layer_base + Vec3::new(0.0, 0.8, 0.0));
     rec.set_scale(Vec3::splat(0.15 + t.sin() * 0.05));
-    rec.sphere(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.5,
-        ShapeDetail::Low,
-        imm_additive(1.0, 0.9, 0.3),
+        &Shape::sphere(0.5, ShapeDetail::Low),
+        Style::opaque(Color::srgb(1.0, 0.9, 0.3))
+            .with_blend_mode(BlendMode::Additive)
+            .build(),
     );
 
     // --- Mixed Shapes (various primitives) ---
@@ -404,69 +400,57 @@ fn draw_immediate(
     rec.set_position(mixed_base + Vec3::new(-1.0, 0.5, 0.0));
     rec.set_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2));
     rec.set_scale(Vec3::ONE);
-    rec.torus(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.3,
-        0.1,
-        0.0,
-        std::f32::consts::TAU,
-        ShapeDetail::High,
-        imm_opaque(0.5, 0.8, 0.3),
+        &Shape::torus(0.3, 0.1, 0.0, std::f32::consts::TAU, ShapeDetail::High),
+        Style::opaque(Color::srgb(0.5, 0.8, 0.3)).build(),
     );
 
     // Pyramid
     rec.set_position(mixed_base + Vec3::new(0.0, 0.3, 0.0));
     rec.set_rotation(Quat::from_rotation_y(t * 0.5));
-    rec.pyramid(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        4,
-        0.3,
-        0.6,
-        ShapeDetail::High,
-        imm_opaque(0.9, 0.4, 0.3),
+        &Shape::pyramid(4, 0.3, 0.6, ShapeDetail::High),
+        Style::opaque(Color::srgb(0.9, 0.4, 0.3)).build(),
     );
 
     // Capsule
     rec.set_position(mixed_base + Vec3::new(1.0, 0.4, 0.0));
     rec.set_rotation(Quat::from_rotation_z(t * 0.7));
-    rec.capsule(
+    rec.draw(
         &mut commands,
         &mut meshes,
         &mut materials,
-        0.12,
-        0.5,
-        ShapeDetail::High,
-        imm_opaque(0.3, 0.5, 0.9),
+        &Shape::capsule(0.12, 0.5, ShapeDetail::High),
+        Style::opaque(Color::srgb(0.3, 0.5, 0.9)).build(),
     );
 
     // Regular polygon (2D)
     rec.set_position(mixed_base + Vec3::new(0.0, 1.2, 0.0));
     rec.set_scale(Vec3::splat(1.0 + t.sin() * 0.1));
-    rec.regular_polygon(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        6,
-        0.25,
-        imm_opaque(0.8, 0.3, 0.7),
+        &Shape::polygon(6, 0.25, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(0.8, 0.3, 0.7)).build(),
         BillboardMode::FaceCamera,
     );
 
     // Polygon rim
     rec.set_position(mixed_base + Vec3::new(1.0, 1.2, 0.0));
     rec.set_scale(Vec3::splat(1.0 + t.cos() * 0.1));
-    rec.polygon_rim(
+    rec.draw_2d(
         &mut commands,
         &mut meshes,
         &mut materials,
-        8,
-        0.25,
-        0.04,
-        imm_opaque(0.3, 0.9, 0.6),
+        &Shape::polygon_rim(8, 0.25, 0.04, ShapeDetail::Medium),
+        Style::opaque(Color::srgb(0.3, 0.9, 0.6)).build(),
         BillboardMode::FaceCamera,
     );
 }

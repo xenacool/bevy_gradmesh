@@ -10,7 +10,7 @@ mod common;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy_gradmesh::{BatchRecorder, GradMeshPlugin, ShapeDetail};
+use bevy_gradmesh::{BatchRecorder, GradMeshPlugin, Shape, ShapeDetail, Style};
 use common::screenshot::AutoScreenshotPlugin;
 
 
@@ -84,7 +84,7 @@ fn setup(
     let ground = meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(30.0)));
     commands.spawn((
         Mesh3d(ground),
-        MeshMaterial3d(materials.add(bevy_gradmesh::opaque(0.1, 0.1, 0.12))),
+        MeshMaterial3d(materials.add(Style::opaque(Color::srgb(0.1, 0.1, 0.12)).build())),
         Transform::from_translation(Vec3::new(0.0, -0.01, 0.0)),
     ));
 
@@ -132,7 +132,9 @@ fn draw_instanced(
             let g = ((pz / 15.0 + 1.0) * 0.5).clamp(0.0, 1.0);
             let b = (py / 3.0).clamp(0.0, 1.0);
 
-            recorder.0.sphere(0.3, ShapeDetail::Low, [r, g, b, 1.0]);
+            recorder
+                .0
+                .draw(&Shape::sphere(0.3, ShapeDetail::Low), [r, g, b, 1.0]);
             count += 1;
         }
         if count >= 500 {

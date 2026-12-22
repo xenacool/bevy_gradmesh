@@ -7,14 +7,14 @@ Add `bevy_gradmesh` to your `Cargo.toml`:
 ```toml
 [dependencies]
 bevy = "0.20"
-bevy_gradmesh = "0.3"
+bevy_gradmesh = "0.4"
 ```
 
 ## Your First Shape
 
 ```rust
 use bevy::prelude::*;
-use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, dual_directional};
+use bevy_gradmesh::{GradMeshMaterial, GradMeshPlugin, Shape, ShapeDetail, Style};
 
 fn main() {
     App::new()
@@ -42,11 +42,12 @@ fn setup(
     let mesh = meshes.add(Shape::sphere(1.0, ShapeDetail::Medium).build());
 
     // Create a dual-directional gradient material
-    let mat = materials.add(dual_directional(
-        [0.6, 0.4, 0.3],  // dark color
-        [0.96, 0.8, 0.69], // light color
-        [0.0, 1.0, 0.0],   // gradient direction (up)
-    ));
+    let mat = Style::dual_directional(
+        Color::srgb(0.6, 0.4, 0.3),   // dark color
+        Color::srgb(0.96, 0.8, 0.69), // light color
+        Vec3::Y,                      // gradient direction (up)
+    )
+    .build_material(&mut materials);
 
     // Spawn the shape
     commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat)));
@@ -70,7 +71,7 @@ PBR pipeline). Turn it off for PBR-free builds:
 
 ```toml
 [dependencies]
-bevy_gradmesh = { version = "0.3", default-features = false }
+bevy_gradmesh = { version = "0.4", default-features = false }
 ```
 
 These examples run without `pbr` (`cargo run --example <name> --no-default-features`): `mix_spaces`,
@@ -95,6 +96,7 @@ fn detail_levels() {
 
 ## Next Steps
 
+- Upgrading from `0.3`? Read the [0.3 to 0.4 Migration Guide](./migration.md)
 - Learn about all available [Shapes](./shapes.md)
 - Explore [Styles & Materials](./styles.md)
-- Choose a [Rendering Mode](./modes.md) for your use case
+- Choose a [Rendering Mode](./modes.md) for your scene
