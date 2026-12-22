@@ -147,21 +147,6 @@ fn setup(
             },
         ));
     }
-
-    commands.spawn((
-        Text::new("SdfMaterial2d::lerp + FlatShape::sdf_2d()  —  disc↔rect, rim↔dash, star, polygon"),
-        TextFont {
-            font_size: 18.0.into(),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(14),
-            left: px(18),
-            ..default()
-        },
-    ));
 }
 
 #[allow(clippy::needless_pass_by_value)]

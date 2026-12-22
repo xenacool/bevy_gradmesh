@@ -40,7 +40,7 @@ pub fn run(app: &mut App) {
         )
         .insert_resource(ClearColor(Color::srgb(0.08, 0.08, 0.1)))
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, draw_standalone)
+        .add_systems(Update, draw_standalone)
         ;
 }
 
@@ -60,21 +60,6 @@ fn setup(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(0.0, 9.0, 14.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-
-    commands.spawn((
-        Text::new("Standalone pipeline: no StandardMaterial, no lights"),
-        TextFont {
-            font_size: 24.0.into(),
-            ..default()
-        },
-        TextColor(Color::srgb(1.0, 1.0, 1.0)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(16),
-            left: px(16),
-            ..default()
-        },
     ));
 
     commands.insert_resource(StandaloneRecorder(BatchRecorder::new()));

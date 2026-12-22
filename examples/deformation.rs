@@ -49,8 +49,11 @@ pub fn run(app: &mut App) {
         })
         .insert_resource(DeformRecorder(BatchRecorder::new()))
         .add_systems(Startup, setup)
-        .add_systems(Update, tick_deformation)
-        .add_systems(PostUpdate, (draw_deformations, position_labels).chain())
+        .add_systems(Update, (tick_deformation, draw_deformations).chain())
+        .add_systems(
+            PostUpdate,
+            position_labels.after(bevy::transform::TransformSystems::Propagate),
+        )
         ;
 }
 

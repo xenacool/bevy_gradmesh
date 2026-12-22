@@ -55,7 +55,7 @@ pub fn run(app: &mut App) {
         .insert_resource(ClearColor(Color::srgb(0.07, 0.07, 0.09)))
         .insert_resource(Recorder(BatchRecorder::new()))
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, draw)
+        .add_systems(Update, draw)
         ;
 }
 

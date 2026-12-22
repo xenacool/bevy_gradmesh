@@ -47,7 +47,10 @@ pub fn run(app: &mut App) {
         )
         .insert_resource(ClearColor(Color::srgb(0.08, 0.08, 0.1)))
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, position_labels)
+        .add_systems(
+            PostUpdate,
+            position_labels.after(bevy::transform::TransformSystems::Propagate),
+        )
         ;
 }
 

@@ -31,7 +31,7 @@ pub fn main() {
         .add_plugins(StandaloneRenderPlugin)
         .insert_resource(ClearColor(Color::srgb(0.08, 0.08, 0.1)))
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, draw_standalone)
+        .add_systems(Update, draw_standalone)
         .run();
 }
 

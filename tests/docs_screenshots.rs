@@ -240,3 +240,38 @@ fn stills_are_pngs_that_are_not_blank() {
         assert!(colours > 1, "{path} has a single colour: was anything drawn?");
     }
 }
+
+#[test]
+fn examples_only_use_post_update_for_ordered_label_projection() {
+    // Regression guard for issue #37: on single-threaded WASM, unordered PostUpdate
+    // systems registered after DefaultPlugins run after TransformSystems::Propagate and
+    // VisibilitySystems::CheckVisibility, leaving spawned/mutated entities invisible.
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("examples"))
+        .expect("read examples/")
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            (p.extension().and_then(|s| s.to_str()) == Some("rs")).then_some(p)
+        })
+        .collect();
+    let android_lib = root().join("examples/android/src/lib.rs");
+    if android_lib.exists() {
+        files.push(android_lib);
+    }
+    files.sort();
+
+    for path in files {
+        let src = std::fs::read_to_string(&path).expect("read example source");
+        let mut search = src.as_str();
+        while let Some(pos) = search.find("PostUpdate") {
+            let snippet = &search[pos..search.len().min(pos + 160)];
+            assert!(
+                snippet.contains("position_labels")
+                    && snippet.contains("TransformSystems::Propagate"),
+                "{} registers a PostUpdate system that is not position_labels ordered after TransformSystems::Propagate:\n{}",
+                path.display(),
+                snippet.lines().take(4).collect::<Vec<_>>().join("\n")
+            );
+            search = &search[pos + "PostUpdate".len()..];
+        }
+    }
+}

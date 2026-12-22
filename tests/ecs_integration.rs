@@ -506,3 +506,126 @@ mod headless_and_idempotency {
         }
     }
 }
+
+mod single_threaded_visibility {
+    use super::*;
+    use bevy::ecs::schedule::SingleThreadedExecutor;
+    use bevy_gradmesh::{BatchRecorder, render_standalone_batches};
+
+    #[derive(Component)]
+    struct FrameMarker;
+
+    #[derive(Resource)]
+    struct TestRecorder(BatchRecorder);
+
+    fn single_threaded_headless_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(RenderPlugin {
+                    render_creation: WgpuSettings {
+                        backends: None,
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .disable::<WinitPlugin>(),
+        );
+        app.add_plugins(GradMeshPlugin);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        app.edit_schedule(PostUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        app.insert_resource(TestRecorder(BatchRecorder::new()));
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::from_xyz(0.0, 4.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        app
+    }
+
+    fn despawn_and_respawn_standalone(
+        mut commands: Commands,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut recorder: ResMut<TestRecorder>,
+        prev: Query<Entity, With<FrameMarker>>,
+    ) {
+        for entity in &prev {
+            commands.entity(entity).despawn();
+        }
+
+        // Standard Mesh3d entity (like examples/lerp.rs).
+        let sphere_mesh = meshes.add(Shape::sphere(0.5, ShapeDetail::Low).build());
+        commands.spawn((
+            Mesh3d(sphere_mesh),
+            Transform::from_xyz(-1.5, 0.0, 0.0),
+            FrameMarker,
+        ));
+
+        // Standalone batch entity (like examples/standalone.rs).
+        recorder.0.begin();
+        recorder.0.set_position(Vec3::new(0.0, 0.0, 0.0));
+        recorder.0.sphere(0.5, ShapeDetail::Low, [0.8, 0.3, 0.4, 1.0]);
+        recorder.0.end();
+        for entity in render_standalone_batches(&mut recorder.0, &mut commands, meshes, None) {
+            commands.entity(entity).insert(FrameMarker);
+        }
+    }
+
+    #[cfg(feature = "pbr")]
+    fn respawn_instanced(
+        mut commands: Commands,
+        meshes: ResMut<Assets<Mesh>>,
+        mut recorder: ResMut<TestRecorder>,
+    ) {
+        // Instanced batch entity (like examples/instanced.rs, deformation.rs, etc.).
+        recorder.0.begin();
+        recorder.0.set_position(Vec3::new(1.5, 0.0, 0.0));
+        recorder.0.sphere(0.5, ShapeDetail::Low, [0.3, 0.8, 0.4, 1.0]);
+        recorder.0.end();
+        for entity in recorder.0.render_batches(&mut commands, meshes, None) {
+            commands.entity(entity).insert(FrameMarker);
+        }
+    }
+
+    #[test]
+    fn update_spawned_entities_are_visible_and_propagated_on_single_threaded_executor() {
+        let mut app = single_threaded_headless_app();
+        #[cfg(feature = "pbr")]
+        app.add_systems(Update, (despawn_and_respawn_standalone, respawn_instanced).chain());
+        #[cfg(not(feature = "pbr"))]
+        app.add_systems(Update, despawn_and_respawn_standalone);
+        app.finish();
+        app.cleanup();
+
+        for frame in 0..3 {
+            app.update();
+            let mut query = app
+                .world_mut()
+                .query_filtered::<(&Transform, &GlobalTransform, &ViewVisibility), With<FrameMarker>>();
+            let rows: Vec<_> = query
+                .iter(app.world())
+                .map(|(tf, gtf, vis)| (tf.translation, gtf.translation(), vis.get()))
+                .collect();
+            assert!(!rows.is_empty(), "frame {frame}: expected spawned entities");
+            for (local, world, visible) in rows {
+                assert!(
+                    visible,
+                    "frame {frame}: entity spawned in Update must have ViewVisibility == true on single-threaded executor"
+                );
+                assert!(
+                    (local - world).length() < 1e-4,
+                    "frame {frame}: GlobalTransform ({world}) must match Transform ({local})"
+                );
+            }
+        }
+    }
+}
