@@ -55,8 +55,7 @@ pub fn run(app: &mut App) {
     })
     .insert_resource(FieldRecorder(BatchRecorder::new()))
     .add_systems(Startup, setup)
-    .add_systems(Update, (animate_camera, update_stats_hud))
-    .add_systems(PostUpdate, draw_field);
+    .add_systems(Update, (animate_camera, draw_field, update_stats_hud).chain());
 }
 
 fn main() {
@@ -109,21 +108,6 @@ fn setup(
     ));
 
     commands.spawn((
-        Text::new("LOD & Frustum Culling"),
-        TextFont {
-            font_size: 20.0.into(),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(12),
-            left: px(16),
-            ..default()
-        },
-    ));
-
-    commands.spawn((
         Text::new("Collecting InstancedStats..."),
         TextFont {
             font_size: 14.0.into(),
@@ -132,7 +116,7 @@ fn setup(
         TextColor(Color::srgb(0.82, 0.9, 1.0)),
         Node {
             position_type: PositionType::Absolute,
-            top: px(42),
+            top: px(76),
             left: px(16),
             ..default()
         },

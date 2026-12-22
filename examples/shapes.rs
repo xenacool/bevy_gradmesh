@@ -37,7 +37,11 @@ pub fn run(app: &mut App) {
                 .with_description("16 procedural primitives with detail levels"),
         )
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, (rotate_shapes, position_labels).chain())
+        .add_systems(Update, rotate_shapes)
+        .add_systems(
+            PostUpdate,
+            position_labels.after(bevy::transform::TransformSystems::Propagate),
+        )
         ;
 }
 

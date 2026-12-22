@@ -42,12 +42,12 @@ pub fn run(app: &mut App) {
                 .animation(4.0)
                 .with_title("Shape Lerp")
                 .with_description(
-                    "Morphing shapes: disc↔star, rect↔ring, polygon↔rim, ring↔disc, wedge↔disc",
+                    "Morphing shapes: disc <-> star, rect <-> ring, polygon <-> rim, ring <-> disc, wedge <-> disc",
                 ),
         )
         .insert_resource(ClearColor(Color::srgb(0.08, 0.08, 0.1)))
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, draw_lerp)
+        .add_systems(Update, draw_lerp)
         ;
 }
 
@@ -93,19 +93,6 @@ fn setup(
         MeshMaterial3d(materials.add(opaque(0.12, 0.12, 0.15))),
         Transform::from_translation(Vec3::new(0.0, 0.5, -1.5)),
         Name::new("Backdrop"),
-    ));
-
-    // Title
-    commands.spawn((
-        Text::new("Shape Lerp Demo"),
-        TextFont { font_size: 22.0.into(), ..default() },
-        TextColor(Color::srgb(1.0, 1.0, 1.0)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(12),
-            left: px(16),
-            ..default()
-        },
     ));
 }
 

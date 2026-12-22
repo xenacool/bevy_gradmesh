@@ -41,7 +41,7 @@ pub fn run(app: &mut App) {
         )
         .insert_resource(ClearColor(Color::srgb(0.08, 0.08, 0.1)))
         .add_systems(Startup, setup)
-        .add_systems(PostUpdate, draw_instanced)
+        .add_systems(Update, draw_instanced)
         ;
 }
 
