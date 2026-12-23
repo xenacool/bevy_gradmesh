@@ -213,12 +213,84 @@ fn bezier_lens(center: Vec2, rx: f32, ry: f32, rot: f32) -> Path2d {
     path
 }
 
+/// Shoelace area-weighted centroid of a polygon (outer ring minus holes).
 fn polygon_centroid(poly: &Polygon2d) -> Vec2 {
-    if poly.outer.is_empty() {
+    fn ring_moment(ring: &[Vec2]) -> (f32, Vec2) {
+        let n = ring.len();
+        if n < 3 {
+            return (0.0, Vec2::ZERO);
+        }
+        let mut area2 = 0.0_f32;
+        let mut moment = Vec2::ZERO;
+        for i in 0..n {
+            let a = ring[i];
+            let b = ring[(i + 1) % n];
+            let cross = a.x * b.y - b.x * a.y;
+            area2 += cross;
+            moment += (a + b) * cross;
+        }
+        (area2, moment)
+    }
+
+    let (mut area2, mut moment) = ring_moment(&poly.outer);
+    for hole in &poly.holes {
+        let (ha, hm) = ring_moment(hole);
+        area2 += ha;
+        moment += hm;
+    }
+    if area2.abs() < 1e-6 {
         return Vec2::ZERO;
     }
-    let sum: Vec2 = poly.outer.iter().copied().sum();
-    sum / (poly.outer.len() as f32)
+    moment / (3.0 * area2)
+}
+
+/// Ray-cast point-in-polygon check for stable region coloring of `Divide` pieces.
+fn ring_contains(ring: &[Vec2], p: Vec2) -> bool {
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[j];
+        if ((a.y > p.y) != (b.y > p.y))
+            && (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn polys_contain(polys: &[Polygon2d], p: Vec2) -> bool {
+    polys.iter().any(|poly| {
+        ring_contains(&poly.outer, p) && !poly.holes.iter().any(|h| ring_contains(h, p))
+    })
+}
+
+/// Picks a point strictly inside `poly` (preferring centroid, falling back to an inward edge nudge).
+fn interior_sample(poly: &Polygon2d, centroid: Vec2) -> Vec2 {
+    if polys_contain(std::slice::from_ref(poly), centroid) {
+        return centroid;
+    }
+    let n = poly.outer.len();
+    for i in 0..n {
+        let a = poly.outer[i];
+        let b = poly.outer[(i + 1) % n];
+        let edge = b - a;
+        let len = edge.length();
+        if len > 1e-3 {
+            let inward = Vec2::new(-edge.y, edge.x) / len;
+            let p = (a + b) * 0.5 + inward * 0.5;
+            if polys_contain(std::slice::from_ref(poly), p) {
+                return p;
+            }
+        }
+    }
+    centroid
 }
 
 fn animate_booleans(
@@ -266,12 +338,12 @@ fn animate_booleans(
     };
 
     // Panel 0: raw translucent Bezier inputs A and B.
-    if let Ok(pa) = bevy_gradmesh::path_ops::normalize_path(&path_a, FillRule::NonZero, tol) {
-        spawn_polys(&pa, PANELS[0].0, 0.0, &dyn_meshes.mat_a, 0.0);
-    }
-    if let Ok(pb) = bevy_gradmesh::path_ops::normalize_path(&path_b, FillRule::NonZero, tol) {
-        spawn_polys(&pb, PANELS[0].0, 0.2, &dyn_meshes.mat_b, 0.0);
-    }
+    let norm_a = bevy_gradmesh::path_ops::normalize_path(&path_a, FillRule::NonZero, tol)
+        .unwrap_or_default();
+    let norm_b = bevy_gradmesh::path_ops::normalize_path(&path_b, FillRule::NonZero, tol)
+        .unwrap_or_default();
+    spawn_polys(&norm_a, PANELS[0].0, 0.0, &dyn_meshes.mat_a, 0.0);
+    spawn_polys(&norm_b, PANELS[0].0, 0.2, &dyn_meshes.mat_b, 0.0);
 
     // Panels 1..4: Union, Intersect, Subtract, Xor.
     let ops = [
@@ -286,11 +358,21 @@ fn animate_booleans(
         }
     }
 
-    // Panel 5: Divide with each editable piece exploded outward and color-coded.
+    // Panel 5: Divide with smooth radial explode and stable per-region coloring.
     if let Ok(pieces) = boolean_paths(&path_a, &path_b, BoolOp::Divide, FillRule::NonZero, tol) {
         for (idx, poly) in pieces.iter().enumerate() {
-            let mat = &dyn_meshes.mat_divide[idx % dyn_meshes.mat_divide.len()];
-            let nudge = polygon_centroid(poly).normalize_or_zero() * 14.0;
+            let centroid = polygon_centroid(poly);
+            let sample = interior_sample(poly, centroid);
+            let in_a = polys_contain(&norm_a, sample);
+            let in_b = polys_contain(&norm_b, sample);
+            let color_idx = match (in_a, in_b) {
+                (true, false) => 0,
+                (true, true) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            let mat = &dyn_meshes.mat_divide[color_idx];
+            let nudge = centroid * 0.24;
             let handle = meshes.add(poly.to_shape(ShapeDetail::Low).build_2d());
             let e = commands
                 .spawn((
