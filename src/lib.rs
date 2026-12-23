@@ -63,6 +63,8 @@ pub mod material;
 pub mod material2d;
 mod mesh;
 pub mod mix_space;
+#[cfg(feature = "path-ops")]
+pub mod path_ops;
 pub mod plugin;
 mod render;
 pub mod sdf2d;
@@ -104,6 +106,12 @@ pub use material2d::{GradMesh2dPlugin, GradMeshMaterial2d};
 pub use mesh_utils::{apply_box_projected_uvs, compute_analytic_tangents, subdivide_mesh};
 pub use mix_space::MixSpace;
 pub use outline::{arch, blob, rounded_rectangle};
+#[cfg(feature = "path-ops")]
+pub use path_ops::{
+    BoolOp, FillRule, FlattenedSubpath, LineCap, LineJoin, OffsetOptions, Path2d, PathOpError,
+    PathSegment, Polygon2d, StrokeOptions, boolean_paths, boolean_polygons, expand_stroke,
+    normalize_path, offset_path, offset_polygons,
+};
 pub use plugin::{GradMeshMobilePlugin, GradMeshPlugin, MeshCache};
 pub use render_pipeline::InstancedStats;
 pub use retained::{GradMeshHandle, RetainedWorld};

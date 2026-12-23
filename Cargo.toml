@@ -1,6 +1,6 @@
 [package]
 name = "bevy_gradmesh"
-version = "0.4.0"
+version = "0.4.1"
 authors = ["Jessica Collins (https://github.com/xenacool)"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -27,14 +27,17 @@ too_many_lines = "allow"
 too_many_arguments = "allow"
 
 [features]
-default = ["pbr"]
+default = ["pbr", "path-ops"]
 # PBR-based paths (ExtendedMaterial, instanced PBR pipeline). Disable for mobile / PBR-free builds.
 pbr = ["bevy/bevy_pbr"]
+# General-purpose 2D boolean path clipping, stroke expansion, and polygon offsetting.
+path-ops = ["dep:i_overlay"]
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["bevy_render", "bevy_sprite_render", "bevy_log"] }
 bevy_asset = "0.20"
 bevy_material = "0.20"
+i_overlay = { version = "9", optional = true }
 
 # Examples need UI, text, the default font, debug overlays, tonemapping LUT textures and PNG
 # support, none of which the library requires. Bevy's default features cover all of them.
@@ -196,3 +199,13 @@ required-features = ["pbr"]
 [[example]]
 name = "sdf_csg"
 path = "examples/sdf_csg.rs"
+
+[[example]]
+name = "path_booleans"
+path = "examples/path_booleans.rs"
+required-features = ["path-ops"]
+
+[[example]]
+name = "path_stroke_offset"
+path = "examples/path_stroke_offset.rs"
+required-features = ["path-ops"]
