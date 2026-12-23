@@ -10,6 +10,7 @@
 - [Choosing a Backend](./backends.md)
 - [Sweeps, Meshes, Heightfields and Height Bands](./sweeps.md)
 - [Curves & Polylines](./curves.md)
+- [2D Path Booleans, Stroke Expansion & Offsetting](./path-ops.md)
 - [Deformation](./deformation.md)
 - [Appearance Animation](./appearance.md)
 - [Level of Detail](./lod.md)

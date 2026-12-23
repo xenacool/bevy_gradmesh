@@ -1,11 +1,11 @@
-EXAMPLES = hello_sphere shapes architecture styles style_lerp ramps_and_relief mix_spaces curves animated_curves_3d pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sdf_lerp sdf_csg sweep terrain road spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d
+EXAMPLES = hello_sphere shapes architecture styles style_lerp ramps_and_relief mix_spaces curves animated_curves_3d pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sdf_lerp sdf_csg sweep terrain road spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d path_booleans path_stroke_offset
 
 # Examples that change over time are recorded as animated GIF; the rest are still PNGs.
-STILLS = hello_sphere shapes architecture styles mix_spaces curves pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sweep terrain road
+STILLS = hello_sphere shapes architecture styles mix_spaces curves pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sweep terrain road path_stroke_offset
 # Animations are downscaled and palette-optimized to keep each file compact and sharp.
 ANIMATION_WIDTH = 480
 ANIMATION_FPS = 20
-ANIMATIONS = style_lerp ramps_and_relief animated_curves_3d sdf_lerp sdf_csg spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d
+ANIMATIONS = style_lerp ramps_and_relief animated_curves_3d sdf_lerp sdf_csg spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d path_booleans
 
 # Examples that require the pbr feature (required-features in Cargo.toml).
 # The capture macros add --features pbr for these so screenshot capture doesn't fail.
@@ -169,6 +169,10 @@ screenshots:
 	$(call capture_animation,lerp)
 	@echo ""
 	$(call capture_animation,lerp_2d)
+	@echo ""
+	$(call capture_animation,path_booleans)
+	@echo ""
+	$(call capture_screenshot,path_stroke_offset)
 	@echo ""
 	@echo "=== Screenshots saved to screenshots/ ==="
 	@ls -la screenshots/

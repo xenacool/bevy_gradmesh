@@ -36,5 +36,7 @@ Screenshots for every example are packaged in a zip archive attached to each [Gi
 | `arbitrary_shapes` | Custom polygons with per-vertex colors, star shapes, annular rings, pie-slice wedges, and the side profiles of tapered cylinders |
 | `lerp` | Six animated shape morphs: disc↔star, rectangle↔ring, polygon↔disc rim, ring↔disc, disc rim↔rectangle, wedge↔disc |
 | `lerp_2d` | 2D flat shape morphing via `Shape::lerp` and `Mesh2d` without PBR |
+| `path_booleans` | Animated cubic-Bezier 2D boolean clipping (`Union`, `Intersect`, `Subtract`, `Xor`, and exploded `Divide`) rendered as `Mesh2d` |
+| `path_stroke_offset` | `expand_stroke` caps/joins/closed rings and `offset_polygons` concentric inflate, pinch-off deflate, and holed polygon offsetting |
 
 Run any example with `cargo run --example <name>`. The examples listed under Features in [Getting Started](./getting-started.md) also run with `--no-default-features`.
