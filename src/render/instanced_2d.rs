@@ -8,13 +8,14 @@
 
 use std::mem::size_of;
 
-use bevy::asset::AssetPath;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::core_2d::Transparent2d;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::ecs::system::{SystemParamItem, lifetimeless::*};
 use bevy::math::FloatOrd;
 use bevy::mesh::{MeshVertexBufferLayoutRef, VertexBufferLayout};
 use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
@@ -26,9 +27,13 @@ use bevy::render::render_phase::{
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::MainEntity;
-use bevy::render::view::{ExtractedView, Msaa};
+use bevy::render::view::{ExtractedView, Msaa, ResolvedCompositingSpace};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
-use bevy::sprite_render::{Mesh2dPipeline, SetMesh2dViewBindGroup};
+use bevy::shader::ShaderDefVal;
+use bevy::sprite_render::{
+    Mesh2dPipeline, Mesh2dPipelineKey, Mesh2dRenderPlugin, SetMesh2dViewBindGroup,
+    init_mesh_2d_pipeline, tonemapping_pipeline_key,
+};
 
 use crate::sdf2d::{SdfMaterial2d, unit_quad};
 
@@ -199,9 +204,63 @@ pub struct InstancedSdf2dPipeline {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[doc(hidden)]
-pub struct InstancedSdf2dPipelineKey {
-    pub msaa_samples: u32,
-    pub target_format: TextureFormat,
+pub struct InstancedSdf2dPipelineKey(pub Mesh2dPipelineKey);
+
+fn fragment_shader_defs(key: Mesh2dPipelineKey) -> Vec<ShaderDefVal> {
+    let mut shader_defs = Vec::new();
+    if key.contains(Mesh2dPipelineKey::TONEMAP_IN_SHADER) {
+        shader_defs.push("TONEMAP_IN_SHADER".into());
+        shader_defs.push(ShaderDefVal::UInt(
+            "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(),
+            2,
+        ));
+        shader_defs.push(ShaderDefVal::UInt(
+            "TONEMAPPING_LUT_SAMPLER_BINDING_INDEX".into(),
+            3,
+        ));
+
+        let method = key.intersection(Mesh2dPipelineKey::TONEMAP_METHOD_RESERVED_BITS);
+        match method {
+            Mesh2dPipelineKey::TONEMAP_METHOD_LINEAR => {
+                shader_defs.push("TONEMAP_METHOD_LINEAR".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_REINHARD => {
+                shader_defs.push("TONEMAP_METHOD_REINHARD".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_REINHARD_LUMINANCE => {
+                shader_defs.push("TONEMAP_METHOD_REINHARD_LUMINANCE".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_ACES_FITTED => {
+                shader_defs.push("TONEMAP_METHOD_ACES_FITTED".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_AGX => {
+                shader_defs.push("TONEMAP_METHOD_AGX".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_SOMEWHAT_BORING_DISPLAY_TRANSFORM => {
+                shader_defs.push("TONEMAP_METHOD_SOMEWHAT_BORING_DISPLAY_TRANSFORM".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_BLENDER_FILMIC => {
+                shader_defs.push("TONEMAP_METHOD_BLENDER_FILMIC".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_TONY_MC_MAPFACE => {
+                shader_defs.push("TONEMAP_METHOD_TONY_MC_MAPFACE".into());
+            }
+            Mesh2dPipelineKey::TONEMAP_METHOD_PBR_NEUTRAL => {
+                shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into());
+            }
+            _ => {}
+        }
+        if key.contains(Mesh2dPipelineKey::DEBAND_DITHER) {
+            shader_defs.push("DEBAND_DITHER".into());
+        }
+    }
+    if key.contains(Mesh2dPipelineKey::SRGB_COMPOSITING) {
+        shader_defs.push("SRGB_OUTPUT".into());
+    }
+    if key.contains(Mesh2dPipelineKey::OKLAB_COMPOSITING) {
+        shader_defs.push("OKLAB_OUTPUT".into());
+    }
+    shader_defs
 }
 
 impl SpecializedMeshPipeline for InstancedSdf2dPipeline {
@@ -233,6 +292,8 @@ impl SpecializedMeshPipeline for InstancedSdf2dPipeline {
             ],
         };
 
+        let fragment_defs = fragment_shader_defs(key.0);
+
         Ok(RenderPipelineDescriptor {
             label: Some("instanced_sdf2d_pipeline".into()),
             layout: vec![self.mesh2d_pipeline.view_layout.clone()],
@@ -245,10 +306,10 @@ impl SpecializedMeshPipeline for InstancedSdf2dPipeline {
             },
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
-                shader_defs: Vec::new(),
+                shader_defs: fragment_defs,
                 entry_point: Some("fragment".into()),
                 targets: vec![Some(ColorTargetState {
-                    format: key.target_format,
+                    format: key.0.target_format(),
                     blend: Some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
@@ -266,7 +327,7 @@ impl SpecializedMeshPipeline for InstancedSdf2dPipeline {
                 bias: DepthBiasState::default(),
             }),
             multisample: MultisampleState {
-                count: key.msaa_samples,
+                count: key.0.msaa_samples(),
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
@@ -340,13 +401,13 @@ impl<P: PhaseItem> RenderCommand<P> for DrawInstancedSdf2dImpl {
 
 fn init_instanced_sdf2d_pipeline(
     mut commands: Commands,
-    mesh2d_pipeline: Res<Mesh2dPipeline>,
+    mesh2d_pipeline: Option<Res<Mesh2dPipeline>>,
     asset_server: Res<AssetServer>,
 ) {
-    let shader = asset_server.load(
-        AssetPath::from_path_buf(bevy::asset::embedded_path!("../shader/instanced_sdf2d.wesl"))
-            .with_source("embedded"),
-    );
+    let Some(mesh2d_pipeline) = mesh2d_pipeline else {
+        return;
+    };
+    let shader = asset_server.load(crate::app_support::instanced_sdf2d_shader_path());
     commands.insert_resource(InstancedSdf2dPipeline {
         mesh2d_pipeline: mesh2d_pipeline.clone(),
         shader,
@@ -389,25 +450,49 @@ fn prepare_instanced_sdf2d_buffers(
 
 fn queue_instanced_sdf2d_batches(
     draw_functions: Res<DrawFunctions<Transparent2d>>,
-    pipeline: Res<InstancedSdf2dPipeline>,
-    mut pipelines: ResMut<SpecializedMeshPipelines<InstancedSdf2dPipeline>>,
+    pipeline: Option<Res<InstancedSdf2dPipeline>>,
+    mut pipelines: Option<ResMut<SpecializedMeshPipelines<InstancedSdf2dPipeline>>>,
     pipeline_cache: Res<PipelineCache>,
     render_meshes: Res<RenderAssets<RenderMesh>>,
     batches: Query<(Entity, &MainEntity, &InstancedSdf2dBatch)>,
     mut transparent_phases: ResMut<ViewSortedRenderPhases<Transparent2d>>,
-    views: Query<(&ExtractedView, &Msaa, Option<&RenderLayers>)>,
+    views: Query<(
+        &ExtractedView,
+        &ExtractedCamera,
+        &Msaa,
+        Option<&RenderLayers>,
+        Option<&Tonemapping>,
+        Option<&DebandDither>,
+        Option<&ResolvedCompositingSpace>,
+    )>,
 ) {
+    let (Some(pipeline), Some(pipelines)) = (pipeline, pipelines.as_mut()) else {
+        return;
+    };
     let draw_fn = draw_functions.read().id::<DrawInstancedSdf2d>();
-    for (view, msaa, view_layers) in &views {
+    for (view, camera, msaa, view_layers, tonemapping, dither, resolved_space) in &views {
         let Some(phase) = transparent_phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
         let default_layers = RenderLayers::default();
         let view_layers = view_layers.unwrap_or(&default_layers);
-        let key = InstancedSdf2dPipelineKey {
-            msaa_samples: msaa.samples(),
-            target_format: view.target_format,
-        };
+
+        let mut mesh2d_key = Mesh2dPipelineKey::from_msaa_samples(msaa.samples())
+            | Mesh2dPipelineKey::from_target_format(view.target_format)
+            | Mesh2dPipelineKey::from_compositing_space(ResolvedCompositingSpace::space(
+                resolved_space,
+            ));
+        if !camera.hdr
+            && let Some(tonemapping) = tonemapping
+            && tonemapping.is_enabled()
+        {
+            mesh2d_key |= Mesh2dPipelineKey::TONEMAP_IN_SHADER;
+            mesh2d_key |= tonemapping_pipeline_key(*tonemapping);
+            if let Some(DebandDither::Enabled) = dither {
+                mesh2d_key |= Mesh2dPipelineKey::DEBAND_DITHER;
+            }
+        }
+        let key = InstancedSdf2dPipelineKey(mesh2d_key);
 
         for (render_entity, main_entity, batch) in &batches {
             if batch.instances.is_empty() || !view_layers.intersects(&batch.layers) {
@@ -458,11 +543,11 @@ impl Plugin for InstancedSdf2dPlugin {
         }
         app.insert_resource(InstancedSdf2dRegistered);
 
-        if !crate::app_support::has_render_app(app) {
+        if !crate::app_support::has_render_app(app) || !app.is_plugin_added::<Mesh2dRenderPlugin>() {
             return;
         }
         if crate::app_support::has_embedded_registry(app) {
-            bevy::asset::embedded_asset!(app, "../shader/instanced_sdf2d.wesl");
+            crate::app_support::embed_instanced_sdf2d_shader(app);
         }
         app.add_plugins(ExtractComponentPlugin::<InstancedSdf2dBatch>::default());
 
@@ -471,7 +556,10 @@ impl Plugin for InstancedSdf2dPlugin {
         };
         render_app
             .add_render_command::<Transparent2d, DrawInstancedSdf2d>()
-            .add_systems(RenderStartup, init_instanced_sdf2d_pipeline)
+            .add_systems(
+                RenderStartup,
+                init_instanced_sdf2d_pipeline.after(init_mesh_2d_pipeline),
+            )
             .add_systems(
                 Render,
                 (
@@ -479,5 +567,55 @@ impl Plugin for InstancedSdf2dPlugin {
                     queue_instanced_sdf2d_batches.in_set(RenderSystems::Queue),
                 ),
             );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::camera::CompositingSpace;
+
+    #[test]
+    fn fragment_shader_defs_forward_compositing_and_tonemapping() {
+        let linear_key = Mesh2dPipelineKey::from_compositing_space(Some(CompositingSpace::Linear));
+        assert!(fragment_shader_defs(linear_key).is_empty());
+
+        let srgb_key = Mesh2dPipelineKey::from_compositing_space(Some(CompositingSpace::Srgb));
+        assert_eq!(fragment_shader_defs(srgb_key), vec!["SRGB_OUTPUT".into()]);
+
+        let oklab_key = Mesh2dPipelineKey::from_compositing_space(Some(CompositingSpace::Oklab));
+        assert_eq!(fragment_shader_defs(oklab_key), vec!["OKLAB_OUTPUT".into()]);
+
+        let tonemap_key = Mesh2dPipelineKey::TONEMAP_IN_SHADER
+            | tonemapping_pipeline_key(Tonemapping::TonyMcMapface)
+            | Mesh2dPipelineKey::DEBAND_DITHER
+            | Mesh2dPipelineKey::from_compositing_space(Some(CompositingSpace::Srgb));
+        let defs = fragment_shader_defs(tonemap_key);
+        assert!(defs.contains(&"TONEMAP_IN_SHADER".into()));
+        assert!(defs.contains(&ShaderDefVal::UInt(
+            "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(),
+            2,
+        )));
+        assert!(defs.contains(&ShaderDefVal::UInt(
+            "TONEMAPPING_LUT_SAMPLER_BINDING_INDEX".into(),
+            3,
+        )));
+        assert!(defs.contains(&"TONEMAP_METHOD_TONY_MC_MAPFACE".into()));
+        assert!(defs.contains(&"DEBAND_DITHER".into()));
+        assert!(defs.contains(&"SRGB_OUTPUT".into()));
+    }
+
+    #[test]
+    fn embedded_shader_path_has_no_parent_segments() {
+        let asset_path = crate::app_support::instanced_sdf2d_shader_path();
+        let path_str = asset_path.path().to_string_lossy();
+        assert!(
+            !path_str.contains(".."),
+            "embedded shader path must not contain '..': {path_str}"
+        );
+        assert!(
+            path_str.ends_with("bevy_gradmesh/shader/instanced_sdf2d.wesl"),
+            "unexpected embedded shader path: {path_str}"
+        );
     }
 }

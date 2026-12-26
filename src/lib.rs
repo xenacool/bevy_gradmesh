@@ -171,4 +171,15 @@ pub(crate) mod app_support {
         bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!("shader/instanced.wesl"))
             .with_source("embedded")
     }
+
+    pub(crate) fn embed_instanced_sdf2d_shader(app: &mut App) {
+        bevy::asset::embedded_asset!(app, "shader/instanced_sdf2d.wesl");
+    }
+
+    pub(crate) fn instanced_sdf2d_shader_path() -> bevy::asset::AssetPath<'static> {
+        bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!(
+            "shader/instanced_sdf2d.wesl"
+        ))
+        .with_source("embedded")
+    }
 }

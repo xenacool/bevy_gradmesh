@@ -657,3 +657,131 @@ mod single_threaded_visibility {
         }
     }
 }
+
+mod instanced_2d_startup {
+    use super::*;
+    use bevy::app::SubApp;
+    use bevy::render::{RenderApp, RenderStartup};
+    use bevy::sprite_render::Mesh2dRenderPlugin;
+    use bevy_gradmesh::InstancedSdf2dPlugin;
+
+    fn app_with_synthetic_render_app() -> App {
+        use bevy::core_pipeline::core_2d::Transparent2d;
+        use bevy::render::render_phase::DrawFunctions;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Shader>();
+        let mut render_sub_app = SubApp::new();
+        render_sub_app.add_schedule(Schedule::new(RenderStartup));
+        render_sub_app.init_resource::<DrawFunctions<Transparent2d>>();
+        app.insert_sub_app(RenderApp, render_sub_app);
+        app
+    }
+
+    #[test]
+    fn render_startup_orders_instanced_sdf2d_after_init_mesh_2d_pipeline() {
+        use bevy::ecs::schedule::{IntoSystemSet, NodeId, SystemSet};
+        use bevy::sprite_render::init_mesh_2d_pipeline;
+        use std::collections::HashSet;
+
+        let mut app = app_with_synthetic_render_app();
+        app.add_plugins(Mesh2dRenderPlugin);
+
+        let before_keys: HashSet<_> = app
+            .sub_app_mut(RenderApp)
+            .world_mut()
+            .schedule_scope(RenderStartup, |world, schedule| {
+                schedule
+                    .initialize(world)
+                    .expect("RenderStartup schedule must initialize");
+                schedule
+                    .systems()
+                    .expect("schedule initialized")
+                    .map(|(key, _)| key)
+                    .collect()
+            });
+
+        app.add_plugins(InstancedSdf2dPlugin);
+
+        let render_app = app.sub_app_mut(RenderApp);
+        render_app
+            .world_mut()
+            .schedule_scope(RenderStartup, |world, schedule| {
+                schedule
+                    .initialize(world)
+                    .expect("RenderStartup schedule must initialize");
+
+                let mesh2d_keys = schedule
+                    .graph()
+                    .systems_in_set(init_mesh_2d_pipeline.into_system_set().intern())
+                    .expect("Mesh2dRenderPlugin must register init_mesh_2d_pipeline");
+                assert_eq!(mesh2d_keys.len(), 1);
+                let mesh2d_node = NodeId::System(*mesh2d_keys.iter().next().unwrap());
+
+                let graph = schedule.graph();
+                let added_keys: Vec<_> = schedule
+                    .systems()
+                    .expect("schedule initialized")
+                    .map(|(key, _)| key)
+                    .filter(|key| {
+                        !before_keys.contains(key)
+                            && graph.hierarchy().contains_node(NodeId::System(*key))
+                    })
+                    .collect();
+                assert_eq!(
+                    added_keys.len(),
+                    1,
+                    "InstancedSdf2dPlugin must register exactly one RenderStartup system"
+                );
+                let instanced_node = NodeId::System(added_keys[0]);
+
+                // Collect every node reachable from `init_mesh_2d_pipeline` via parent sets
+                // (`hierarchy`) and ordering edges (`dependency`).
+                let mut stack = vec![mesh2d_node];
+                let mut reachable = HashSet::new();
+                while let Some(node) = stack.pop() {
+                    if !reachable.insert(node) {
+                        continue;
+                    }
+                    for parent_set in graph
+                        .hierarchy()
+                        .neighbors_directed(node, bevy::ecs::schedule::graph::Direction::Incoming)
+                    {
+                        stack.push(parent_set);
+                    }
+                    for next in graph
+                        .dependency()
+                        .neighbors_directed(node, bevy::ecs::schedule::graph::Direction::Outgoing)
+                    {
+                        stack.push(next);
+                    }
+                }
+
+                assert!(
+                    reachable.contains(&instanced_node),
+                    "init_instanced_sdf2d_pipeline must be ordered strictly after init_mesh_2d_pipeline in RenderStartup"
+                );
+            });
+    }
+
+    #[test]
+    fn instanced_sdf2d_plugin_skips_render_wiring_without_mesh2d_render_plugin() {
+        let mut app = app_with_synthetic_render_app();
+        app.add_plugins(InstancedSdf2dPlugin);
+
+        let render_app = app.sub_app_mut(RenderApp);
+        let startup_systems = render_app
+            .world_mut()
+            .schedule_scope(RenderStartup, |world, schedule| {
+                schedule
+                    .initialize(world)
+                    .expect("RenderStartup schedule must initialize");
+                schedule.systems().expect("schedule initialized").count()
+            });
+        assert_eq!(
+            startup_systems, 0,
+            "InstancedSdf2dPlugin must not register RenderStartup pipeline wiring when Mesh2dRenderPlugin is absent"
+        );
+    }
+}
