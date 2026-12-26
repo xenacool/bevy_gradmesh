@@ -366,23 +366,467 @@ fn assert_mali_glsl_es_portable(path: &str, entry_point: &str, glsl_src: &str) {
     );
 }
 
+fn assert_wgsl_uniformity(path: &str, module: &naga::Module) {
+    use naga::{
+        AddressSpace, Block, Expression, Function, Handle, LocalVariable, SampleLevel, ShaderStage,
+        Statement,
+    };
+
+    #[derive(Clone, Copy, Default)]
+    struct BlockOutcome {
+        non_uniform_kill: bool,
+        exits: bool,
+    }
+
+    struct Checker<'a> {
+        module: &'a naga::Module,
+        violations: Vec<String>,
+    }
+
+    impl<'a> Checker<'a> {
+        fn expr_uniform(
+            &self,
+            func: &Function,
+            expr_h: Handle<Expression>,
+            arg_uniform: &[bool],
+            local_uniform: &HashMap<Handle<LocalVariable>, bool>,
+            call_results: &HashMap<Handle<Expression>, bool>,
+        ) -> bool {
+            if let Some(&u) = call_results.get(&expr_h) {
+                return u;
+            }
+            match &func.expressions[expr_h] {
+                Expression::Literal(_)
+                | Expression::Constant(_)
+                | Expression::Override(_)
+                | Expression::ZeroValue(_) => true,
+                Expression::FunctionArgument(idx) => {
+                    arg_uniform.get(*idx as usize).copied().unwrap_or(false)
+                }
+                Expression::GlobalVariable(gv_h) => matches!(
+                    self.module.global_variables[*gv_h].space,
+                    AddressSpace::Uniform | AddressSpace::Immediate | AddressSpace::Handle
+                ),
+                Expression::LocalVariable(lv_h) => {
+                    local_uniform.get(lv_h).copied().unwrap_or(true)
+                }
+                Expression::Load { pointer } => {
+                    self.expr_uniform(func, *pointer, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Access { base, index } => {
+                    self.expr_uniform(func, *base, arg_uniform, local_uniform, call_results)
+                        && self.expr_uniform(func, *index, arg_uniform, local_uniform, call_results)
+                }
+                Expression::AccessIndex { base, .. } => {
+                    self.expr_uniform(func, *base, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Splat { value, .. } => {
+                    self.expr_uniform(func, *value, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Swizzle { vector, .. } => {
+                    self.expr_uniform(func, *vector, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Compose { components, .. } => components.iter().all(|&c| {
+                    self.expr_uniform(func, c, arg_uniform, local_uniform, call_results)
+                }),
+                Expression::Unary { expr, .. } => {
+                    self.expr_uniform(func, *expr, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Binary { left, right, .. } => {
+                    self.expr_uniform(func, *left, arg_uniform, local_uniform, call_results)
+                        && self.expr_uniform(func, *right, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Select {
+                    condition,
+                    accept,
+                    reject,
+                } => {
+                    self.expr_uniform(func, *condition, arg_uniform, local_uniform, call_results)
+                        && self.expr_uniform(
+                            func,
+                            *accept,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                        )
+                        && self.expr_uniform(
+                            func,
+                            *reject,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                        )
+                }
+                Expression::Relational { argument, .. } => {
+                    self.expr_uniform(func, *argument, arg_uniform, local_uniform, call_results)
+                }
+                Expression::Math {
+                    arg,
+                    arg1,
+                    arg2,
+                    arg3,
+                    ..
+                } => {
+                    self.expr_uniform(func, *arg, arg_uniform, local_uniform, call_results)
+                        && arg1.is_none_or(|a| {
+                            self.expr_uniform(func, a, arg_uniform, local_uniform, call_results)
+                        })
+                        && arg2.is_none_or(|a| {
+                            self.expr_uniform(func, a, arg_uniform, local_uniform, call_results)
+                        })
+                        && arg3.is_none_or(|a| {
+                            self.expr_uniform(func, a, arg_uniform, local_uniform, call_results)
+                        })
+                }
+                Expression::As { expr, .. } => {
+                    self.expr_uniform(func, *expr, arg_uniform, local_uniform, call_results)
+                }
+                // Derivatives are always non-uniform in WGSL uniformity analysis.
+                Expression::Derivative { .. } => false,
+                // Conservative default for CallResult, ImageSample, ImageLoad, etc.
+                _ => false,
+            }
+        }
+
+        fn root_local(func: &Function, mut ptr: Handle<Expression>) -> Option<Handle<LocalVariable>> {
+            loop {
+                match &func.expressions[ptr] {
+                    Expression::LocalVariable(lv) => return Some(*lv),
+                    Expression::Access { base, .. } | Expression::AccessIndex { base, .. } => {
+                        ptr = *base;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+
+        fn check_block(
+            &mut self,
+            fn_name: &str,
+            func: &Function,
+            block: &Block,
+            arg_uniform: &[bool],
+            local_uniform: &mut HashMap<Handle<LocalVariable>, bool>,
+            call_results: &mut HashMap<Handle<Expression>, bool>,
+            cf_uniform: &mut bool,
+            reason: &str,
+        ) -> BlockOutcome {
+            let mut outcome = BlockOutcome::default();
+            for stmt in block {
+                match stmt {
+                    Statement::Emit(range) => {
+                        for expr_h in range.clone() {
+                            match &func.expressions[expr_h] {
+                                Expression::Derivative { axis, .. } if !*cf_uniform => {
+                                    self.violations.push(format!(
+                                        "{fn_name}: derivative ({axis:?}) called in non-uniform control flow ({reason})"
+                                    ));
+                                }
+                                Expression::ImageSample {
+                                    level: SampleLevel::Auto | SampleLevel::Bias(_),
+                                    ..
+                                } if !*cf_uniform => {
+                                    self.violations.push(format!(
+                                        "{fn_name}: implicit-LOD textureSample called in non-uniform control flow ({reason})"
+                                    ));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Statement::Block(inner) => {
+                        let o = self.check_block(
+                            fn_name,
+                            func,
+                            inner,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                            cf_uniform,
+                            reason,
+                        );
+                        outcome.non_uniform_kill |= o.non_uniform_kill;
+                        outcome.exits |= o.exits;
+                    }
+                    Statement::Store { pointer, value } => {
+                        if let Some(lv) = Self::root_local(func, *pointer) {
+                            let val_u = self.expr_uniform(
+                                func,
+                                *value,
+                                arg_uniform,
+                                local_uniform,
+                                call_results,
+                            );
+                            let entry = local_uniform.entry(lv).or_insert(true);
+                            if !*cf_uniform || !val_u {
+                                *entry = false;
+                            }
+                        }
+                    }
+                    Statement::Kill => {
+                        if !*cf_uniform {
+                            outcome.non_uniform_kill = true;
+                        }
+                    }
+                    Statement::Return { .. } | Statement::Break | Statement::Continue => {
+                        outcome.exits = true;
+                    }
+                    Statement::If {
+                        condition,
+                        accept,
+                        reject,
+                    } => {
+                        let cond_u = self.expr_uniform(
+                            func,
+                            *condition,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                        );
+                        let mut accept_cf = *cf_uniform && cond_u;
+                        let mut reject_cf = *cf_uniform && cond_u;
+                        let branch_reason = if !*cf_uniform {
+                            reason
+                        } else if !cond_u {
+                            "non-uniform `if` condition"
+                        } else {
+                            reason
+                        };
+                        let o_acc = self.check_block(
+                            fn_name,
+                            func,
+                            accept,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                            &mut accept_cf,
+                            branch_reason,
+                        );
+                        let o_rej = self.check_block(
+                            fn_name,
+                            func,
+                            reject,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                            &mut reject_cf,
+                            branch_reason,
+                        );
+                        if o_acc.non_uniform_kill || o_rej.non_uniform_kill {
+                            outcome.non_uniform_kill = true;
+                            *cf_uniform = false;
+                        }
+                        if !cond_u && (o_acc.exits || o_rej.exits) {
+                            *cf_uniform = false;
+                        }
+                    }
+                    Statement::Switch { selector, cases } => {
+                        let sel_u = self.expr_uniform(
+                            func,
+                            *selector,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                        );
+                        let branch_reason = if !*cf_uniform {
+                            reason
+                        } else if !sel_u {
+                            "non-uniform `switch` selector"
+                        } else {
+                            reason
+                        };
+                        let mut any_exit = false;
+                        for case in cases {
+                            let mut case_cf = *cf_uniform && sel_u;
+                            let o = self.check_block(
+                                fn_name,
+                                func,
+                                &case.body,
+                                arg_uniform,
+                                local_uniform,
+                                call_results,
+                                &mut case_cf,
+                                branch_reason,
+                            );
+                            if o.non_uniform_kill {
+                                outcome.non_uniform_kill = true;
+                                *cf_uniform = false;
+                            }
+                            any_exit |= o.exits;
+                        }
+                        if !sel_u && any_exit {
+                            *cf_uniform = false;
+                        }
+                    }
+                    Statement::Loop {
+                        body,
+                        continuing,
+                        break_if,
+                    } => {
+                        let mut loop_cf = *cf_uniform;
+                        let o_body = self.check_block(
+                            fn_name,
+                            func,
+                            body,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                            &mut loop_cf,
+                            reason,
+                        );
+                        let o_cont = self.check_block(
+                            fn_name,
+                            func,
+                            continuing,
+                            arg_uniform,
+                            local_uniform,
+                            call_results,
+                            &mut loop_cf,
+                            reason,
+                        );
+                        if o_body.non_uniform_kill || o_cont.non_uniform_kill {
+                            outcome.non_uniform_kill = true;
+                            *cf_uniform = false;
+                        }
+                        if let Some(bi) = break_if
+                            && !self.expr_uniform(func, *bi, arg_uniform, local_uniform, call_results)
+                        {
+                            *cf_uniform = false;
+                        }
+                    }
+                    Statement::Call {
+                        function,
+                        arguments,
+                        result,
+                    } => {
+                        let callee = &self.module.functions[*function];
+                        let callee_name = callee.name.as_deref().unwrap_or("<anon>");
+                        let callee_args: Vec<bool> = arguments
+                            .iter()
+                            .map(|&a| {
+                                self.expr_uniform(func, a, arg_uniform, local_uniform, call_results)
+                            })
+                            .collect();
+                        let mut callee_locals = HashMap::new();
+                        let mut callee_calls = HashMap::new();
+                        let mut callee_cf = *cf_uniform;
+                        let o = self.check_block(
+                            callee_name,
+                            callee,
+                            &callee.body,
+                            &callee_args,
+                            &mut callee_locals,
+                            &mut callee_calls,
+                            &mut callee_cf,
+                            reason,
+                        );
+                        if o.non_uniform_kill {
+                            outcome.non_uniform_kill = true;
+                            *cf_uniform = false;
+                        }
+                        if let Some(res_h) = result {
+                            // Conservative: function return is uniform only if all args and CF are uniform.
+                            call_results.insert(
+                                *res_h,
+                                *cf_uniform && callee_args.iter().all(|&u| u),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            outcome
+        }
+    }
+
+    let mut checker = Checker {
+        module,
+        violations: Vec::new(),
+    };
+    for ep in &module.entry_points {
+        if ep.stage != ShaderStage::Fragment {
+            continue;
+        }
+        // All fragment shader inputs and builtins are non-uniform in WGSL.
+        let arg_uniform = vec![false; ep.function.arguments.len()];
+        let mut local_uniform = HashMap::new();
+        let mut call_results = HashMap::new();
+        let mut cf_uniform = true;
+        checker.check_block(
+            &ep.name,
+            &ep.function,
+            &ep.function.body,
+            &arg_uniform,
+            &mut local_uniform,
+            &mut call_results,
+            &mut cf_uniform,
+            "uniform",
+        );
+    }
+
+    assert!(
+        checker.violations.is_empty(),
+        "{path} failed WGSL strict uniformity check:\n{}",
+        checker.violations.join("\n")
+    );
+}
+
 #[test]
 fn all_embedded_shaders_compile_to_mali_safe_glsl_es300() {
     let cases: &[(&str, &[&str])] = &[
         ("src/shader/gradmesh.wesl", &["VERTEX_COLORS", "VERTEX_UVS_A"]),
         ("src/shader/gradmesh2d.wesl", &["VERTEX_COLORS"]),
         ("src/shader/sdf2d.wesl", &[]),
+        ("src/shader/instanced_sdf2d.wesl", &[]),
+        ("src/shader/instanced_sdf2d.wesl", &["TONEMAP_IN_SHADER", "SRGB_OUTPUT"]),
         ("src/shader/instanced.wesl", &["VERTEX_UVS_A"]),
         ("src/shader/standalone.wesl", &[]),
     ];
 
     for &(path, features) in cases {
         let wgsl = compile_wesl_to_wgsl(path, features);
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .unwrap_or_else(|e| panic!("naga WGSL parse failed for {path}:\n{}", e.emit_to_string(&wgsl)));
+        assert_wgsl_uniformity(path, &module);
         let glsl_entries = compile_wgsl_to_glsl_es300(path, &wgsl);
         for (ep_name, glsl_src) in glsl_entries {
             assert_mali_glsl_es_portable(path, &ep_name, &glsl_src);
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "failed WGSL strict uniformity check")]
+fn uniformity_guard_rejects_derivative_in_non_uniform_branch() {
+    let wgsl = r"
+@fragment
+fn fs(@location(0) x: f32) -> @location(0) vec4<f32> {
+    var v = 0.0;
+    if (x > 0.5) {
+        v = dpdx(x);
+    }
+    return vec4<f32>(v, 0.0, 0.0, 1.0);
+}
+";
+    let module = naga::front::wgsl::parse_str(wgsl).unwrap();
+    assert_wgsl_uniformity("synthetic_branch.wgsl", &module);
+}
+
+#[test]
+#[should_panic(expected = "failed WGSL strict uniformity check")]
+fn uniformity_guard_rejects_derivative_after_non_uniform_discard() {
+    let wgsl = r"
+@fragment
+fn fs(@location(0) x: f32) -> @location(0) vec4<f32> {
+    if (x <= 0.0) {
+        discard;
+    }
+    let w = fwidth(x);
+    return vec4<f32>(w, 0.0, 0.0, 1.0);
+}
+";
+    let module = naga::front::wgsl::parse_str(wgsl).unwrap();
+    assert_wgsl_uniformity("synthetic_discard.wgsl", &module);
 }
 
 #[test]

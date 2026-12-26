@@ -112,11 +112,7 @@ const EPSILON: f32 = 1e-4;
 
 fn dash_segment_mask(progress: f32, across: f32, dash: vec4<f32>) -> f32 {
     let total = dash.x;
-    if (total <= 0.0) { return 1.0; }
-
     let visible_ratio = 1.0 - clamp(dash.z, 0.0, 1.0);
-    if (visible_ratio >= 1.0 - EPSILON) { return 1.0; }
-
     let type_code = dash.y;
     let type_id = i32(round((type_code - 0.1) / 0.3));
     // Center the modifier around each type's code so per-type variation is preserved.
@@ -125,8 +121,7 @@ fn dash_segment_mask(progress: f32, across: f32, dash: vec4<f32>) -> f32 {
 
     var coordinate = progress * total + dash.w + (1.0 - visible_ratio) * 0.5;
 
-    // Adaptive phase-per-across scaling: use fwidth to scale Chevron wave and Rounded cap
-    // to screen resolution.
+    // Evaluate derivatives unconditionally in uniform control flow for strict WebGPU validation.
     let phase_per_across = fwidth(coordinate) / max(fwidth(across), 0.00001);
 
     if (type_id < 1) {
@@ -147,8 +142,10 @@ fn dash_segment_mask(progress: f32, across: f32, dash: vec4<f32>) -> f32 {
         signed_distance = half_visible - cap * (1.0 - profile) - abs(phase - 0.5);
     }
 
-    // Adaptive AA: use screen-space derivative of signed_distance for anti-aliasing width
     let width = fwidth(signed_distance);
+    if (total <= 0.0 || visible_ratio >= 1.0 - EPSILON) {
+        return 1.0;
+    }
     return clamp(signed_distance / max(width, 0.00001) + 0.5, 0.0, 1.0);
 }
 
@@ -523,17 +520,15 @@ fn instanced_fragment(
         base_color = hue_rotate(base_color, anim_angle);
     }
 
-    // Apply dash pattern if enabled (requires UV attributes on the mesh)
+    // Apply dash pattern if enabled (requires UV attributes on the mesh).
+    // Evaluate outside `if (dash.x > 0.0)` so `fwidth` stays in uniform control flow.
 @if(VERTEX_UVS_A) {
     let dash = in.dash;
-    if (dash.x > 0.0) {
-        let perimeter_progress = compute_perimeter_progress(in.uv, in.flags.z);
-        let across = compute_across(in.uv, in.flags.z);
-        let dash_mask = dash_segment_mask(perimeter_progress, across, dash);
-        // Gaps are cut out rather than painted black so dashes read as real dashes.
-        if (dash_mask < 0.5) {
-            discard;
-        }
+    let perimeter_progress = compute_perimeter_progress(in.uv, in.flags.z);
+    let across = compute_across(in.uv, in.flags.z);
+    let dash_mask = dash_segment_mask(perimeter_progress, across, dash);
+    if (dash.x > 0.0 && dash_mask < 0.5) {
+        discard;
     }
 }
 

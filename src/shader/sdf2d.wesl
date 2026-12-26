@@ -602,14 +602,8 @@ fn dash_pattern(span: f32, is_open: bool, dash_scale: f32) -> vec2<f32> {
     return vec2<f32>(t0 * k, len * k);
 }
 
-fn dash_mask_from_s(s: f32, span: f32, perimeter: f32, is_open: bool, dash_scale: f32) -> f32 {
-    var dsx = dpdx(s);
-    var dsy = dpdy(s);
-    if (perimeter > 0.00001) {
-        dsx = dsx - perimeter * round(dsx / perimeter);
-        dsy = dsy - perimeter * round(dsy / perimeter);
-    }
-    let aa = max(sqrt(dsx * dsx + dsy * dsy), 0.00001);
+fn dash_mask_from_s(s: f32, span: f32, is_open: bool, dash_scale: f32, pixel: f32) -> f32 {
+    let aa = max(pixel, 0.00001);
 
     let pattern = dash_pattern(span, is_open, dash_scale);
     let period = pattern.x;
@@ -630,7 +624,7 @@ fn dash_mask_from_s(s: f32, span: f32, perimeter: f32, is_open: bool, dash_scale
 }
 
 /// Anti-aliased dash mask (1 inside a dash) for rect/ellipse rims.
-fn dash_coverage(p: vec2<f32>, half_size: vec2<f32>, is_arc: bool, dash_scale: f32) -> f32 {
+fn dash_coverage(p: vec2<f32>, half_size: vec2<f32>, is_arc: bool, dash_scale: f32, pixel: f32) -> f32 {
     let kind = i32(round(sdf.shape.x));
     let r = min(sdf.size.z, min(half_size.x, half_size.y));
     let pc = perimeter_coord(p, half_size, r, kind);
@@ -647,23 +641,29 @@ fn dash_coverage(p: vec2<f32>, half_size: vec2<f32>, is_arc: bool, dash_scale: f
             span = wrap_to(s_b - s_a, perimeter);
         }
     }
-    return dash_mask_from_s(s, span, perimeter, is_arc, dash_scale);
+    return dash_mask_from_s(s, span, is_arc, dash_scale, pixel);
 }
 
-fn eval_sdf_hatch(p: vec2<f32>, angle: f32, spacing: f32, stroke_w: f32, cross: bool) -> f32 {
+fn eval_sdf_hatch(
+    p: vec2<f32>,
+    angle: f32,
+    spacing: f32,
+    stroke_w: f32,
+    cross: bool,
+    pixel: f32,
+) -> f32 {
+    let aa = max(pixel, 0.00001);
     let d = vec2<f32>(cos(angle), sin(angle));
     let coord1 = dot(p, d);
-    let aa1 = max(fwidth(coord1), 0.00001);
     let dist1 = abs(fract(coord1 / spacing + 0.5) - 0.5) * spacing - stroke_w * 0.5;
-    let m1 = clamp(0.5 - dist1 / aa1, 0.0, 1.0);
+    let m1 = clamp(0.5 - dist1 / aa, 0.0, 1.0);
     if (!cross) {
         return m1;
     }
     let perp = vec2<f32>(-d.y, d.x);
     let coord2 = dot(p, perp);
-    let aa2 = max(fwidth(coord2), 0.00001);
     let dist2 = abs(fract(coord2 / spacing + 0.5) - 0.5) * spacing - stroke_w * 0.5;
-    let m2 = clamp(0.5 - dist2 / aa2, 0.0, 1.0);
+    let m2 = clamp(0.5 - dist2 / aa, 0.0, 1.0);
     return max(m1, m2);
 }
 
@@ -739,11 +739,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var dash_mask = 1.0;
     if (sdf.dash.x != 0.0) {
         if (rim_width > 0.0 && kind <= 1) {
-            dash_mask = dash_coverage(p, half_size, is_arc, dash_scale);
+            dash_mask = dash_coverage(p, half_size, is_arc, dash_scale, pixel);
         } else if (rim_width > 0.0 && kind == 4 && path_span > 0.00001) {
-            dash_mask = dash_mask_from_s(path_s, path_span, path_span, false, dash_scale);
+            dash_mask = dash_mask_from_s(path_s, path_span, false, dash_scale, pixel);
         } else if ((kind == 5 || kind == 6) && path_span > 0.00001) {
-            dash_mask = dash_mask_from_s(path_s, path_span, path_span, true, dash_scale);
+            dash_mask = dash_mask_from_s(path_s, path_span, true, dash_scale, pixel);
         }
     }
 
@@ -795,6 +795,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             sdf.hatch_params.y,
             max(sdf.hatch_params.z, 0.0001),
             sdf.hatch_params.w > 0.5,
+            pixel,
         );
         let h_alpha = h_mask * sdf.hatch_color.w;
         let h_rgb = srgb_to_linear(sdf.hatch_color.rgb);
