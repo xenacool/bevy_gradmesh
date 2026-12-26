@@ -904,4 +904,24 @@ mod manifold_tests {
             assert_watertight_manifold(&mesh, expected_volume(&outer, &holes, depth), holes.len());
         }
     }
+
+    #[test]
+    fn dense_500_vertex_25_hole_polygon_triangulates_watertight() {
+        // 500-vertex circular outer ring + 5x5 grid of 25 circular holes (12 vertices each = 800 total vertices).
+        let outer: Vec<Vec2> = (0..500)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / 500.0;
+                Vec2::new(a.cos(), a.sin()) * 20.0
+            })
+            .collect();
+        let mut holes = Vec::with_capacity(25);
+        for row in -2_i32..=2 {
+            for col in -2_i32..=2 {
+                let center = Vec2::new(col as f32 * 5.0, row as f32 * 5.0);
+                holes.push(regular_ngon_cw(center, 1.4, 12, 0.1));
+            }
+        }
+        let mesh = polygon_mesh(&outer, None, &holes, 1.0, 0.0, 1);
+        assert_watertight_manifold(&mesh, expected_volume(&outer, &holes, 1.0), holes.len());
+    }
 }

@@ -165,6 +165,60 @@ pub struct SdfUniform {
     pub ramp_colors: [Vec4; 4],
     /// Ascending ramp stop positions in `[0, 1]`; `w < 0.0` disables the ramp.
     pub ramp_stops: Vec4,
+    /// `x`: screen-space unit bitmask (`1` rim, `2` border, `4` segment/bezier stroke, `8` dash);
+    /// `y`: extra screen-space quad padding in logical pixels; `z`, `w`: reserved.
+    pub flags: Vec4,
+    /// `x`: hatch angle (rad), `y`: spacing in world units (`0` = off),
+    /// `z`: hatch stroke width, `w`: `1.0` for cross-hatch.
+    pub hatch_params: Vec4,
+    /// Hatch line colour (sRGB + alpha).
+    pub hatch_color: Vec4,
+}
+
+/// Coordinate unit space for [`SdfMaterial2d`] stroke, border, rim, and dash widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SdfUnits {
+    /// World units (default).
+    #[default]
+    World,
+    /// Logical screen pixels (stays constant across orthographic zoom).
+    ScreenPx,
+}
+
+/// Procedural 2D diagonal hatch or cross-hatch pattern for [`SdfMaterial2d`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SdfHatch {
+    /// Line angle in radians.
+    pub angle: f32,
+    /// Distance between parallel hatch lines in world units.
+    pub spacing: f32,
+    /// Width of each hatch line in world units.
+    pub stroke_width: f32,
+    /// When `true`, draws a second perpendicular set of lines.
+    pub cross: bool,
+    /// Hatch line colour.
+    pub color: Color,
+}
+
+impl SdfHatch {
+    /// Creates parallel hatch lines with the given angle, spacing, width, and colour.
+    #[must_use]
+    pub fn new(angle: f32, spacing: f32, stroke_width: f32, color: Color) -> Self {
+        Self {
+            angle,
+            spacing,
+            stroke_width,
+            cross: false,
+            color,
+        }
+    }
+
+    /// Enables or disables perpendicular cross-hatching.
+    #[must_use]
+    pub fn with_cross(mut self, cross: bool) -> Self {
+        self.cross = cross;
+        self
+    }
 }
 
 /// How a [`SdfMaterial2d`] colours its pixels.
@@ -240,6 +294,8 @@ pub struct Dash2d {
     pub offset: f32,
     /// How the pattern is fitted to the outline.
     pub snap: DashSnap,
+    /// Unit space for `length` and `gap` (`World` or `ScreenPx`).
+    pub units: SdfUnits,
 }
 
 impl Dash2d {
@@ -253,6 +309,7 @@ impl Dash2d {
             gap,
             offset: 0.0,
             snap: DashSnap::Tiling,
+            units: SdfUnits::World,
         }
     }
 
@@ -265,6 +322,20 @@ impl Dash2d {
             gap,
             offset: 0.0,
             snap: DashSnap::Tiling,
+            units: SdfUnits::World,
+        }
+    }
+
+    /// Dashes `dash_px` long separated by gaps of `gap_px`, in logical screen pixels.
+    #[must_use]
+    pub fn by_screen_px(dash_px: f32, gap_px: f32) -> Self {
+        Self {
+            length: dash_px,
+            count: 0,
+            gap: gap_px,
+            offset: 0.0,
+            snap: DashSnap::Off,
+            units: SdfUnits::ScreenPx,
         }
     }
 
@@ -364,6 +435,9 @@ impl SdfMaterial2d {
                 border_color: Vec4::ZERO,
                 ramp_colors: [Vec4::ONE; 4],
                 ramp_stops: Vec4::new(0.0, 0.0, 0.0, -1.0),
+                flags: Vec4::ZERO,
+                hatch_params: Vec4::ZERO,
+                hatch_color: Vec4::ZERO,
             },
         }
     }
@@ -567,17 +641,92 @@ impl SdfMaterial2d {
         self
     }
 
-    /// Dashes the rim. Has no effect on a filled shape: call
-    /// [`SdfMaterial2d::with_rim`] too. Dashes follow the outline of discs,
-    /// ellipses and rounded rectangles and respect partial arcs. A pattern with
-    /// neither `length` nor `count` draws a solid rim.
+    /// Dashes the rim (or open `Segment` / `QuadraticBezier` stroke).
+    /// A pattern with neither `length` nor `count` draws a solid outline.
     #[must_use]
     pub fn with_dash(mut self, dash: Dash2d) -> Self {
-        self.uniform.dash = if dash.is_enabled() {
-            dash.gpu_value()
+        let mut bits = self.uniform.flags.x.max(0.0).round() as u32;
+        if dash.is_enabled() {
+            self.uniform.dash = dash.gpu_value();
+            if dash.units == SdfUnits::ScreenPx {
+                bits |= 8;
+            } else {
+                bits &= !8;
+            }
         } else {
-            Vec4::ZERO
+            self.uniform.dash = Vec4::ZERO;
+            bits &= !8;
+        }
+        self.uniform.flags.x = bits as f32;
+        self
+    }
+
+    /// Draws a hollow rim whose thickness stays constant at `px` logical screen
+    /// pixels across orthographic zoom levels.
+    #[must_use]
+    pub fn with_screen_rim(mut self, px: f32) -> Self {
+        let px = if px.is_finite() { px.max(0.0) } else { 0.0 };
+        self.uniform.shape.y = px;
+        let bits = (self.uniform.flags.x.max(0.0).round() as u32) | 1;
+        self.uniform.flags.x = bits as f32;
+        self.uniform.flags.y = self.uniform.flags.y.max(px + 2.0);
+        self
+    }
+
+    /// Draws a single-pass border whose thickness stays constant at `px` logical
+    /// screen pixels across orthographic zoom levels.
+    #[must_use]
+    pub fn with_screen_border(mut self, px: f32, color: Color) -> Self {
+        let px = if px.is_finite() { px.max(0.0) } else { 0.0 };
+        self.uniform.params.z = px;
+        self.uniform.border_color = srgb_vec4(color);
+        let bits = (self.uniform.flags.x.max(0.0).round() as u32) | 2;
+        self.uniform.flags.x = bits as f32;
+        self.uniform.flags.y = self.uniform.flags.y.max(px + 2.0);
+        self
+    }
+
+    /// Sets a screen-space stroke radius in logical pixels for `Segment` and
+    /// `QuadraticBezier` SDFs so line thickness stays constant across zoom.
+    #[must_use]
+    pub fn with_screen_stroke(mut self, radius_px: f32) -> Self {
+        let px = if radius_px.is_finite() {
+            radius_px.max(0.0)
+        } else {
+            0.0
         };
+        if (self.uniform.shape.x - SdfKind::QuadraticBezier.gpu_code()).abs() < 0.5 {
+            self.uniform.vertices[1].z = px;
+        } else {
+            self.uniform.params.x = px;
+        }
+        let bits = (self.uniform.flags.x.max(0.0).round() as u32) | 4;
+        self.uniform.flags.x = bits as f32;
+        self.uniform.flags.y = self.uniform.flags.y.max(px + 2.0);
+        self
+    }
+
+    /// Overlays an anti-aliased procedural 2D hatch (or cross-hatch) pattern
+    /// inside the shape's fill.
+    #[must_use]
+    pub fn with_hatch(mut self, hatch: SdfHatch) -> Self {
+        let spacing = if hatch.spacing.is_finite() {
+            hatch.spacing.max(0.0)
+        } else {
+            0.0
+        };
+        let stroke = if hatch.stroke_width.is_finite() {
+            hatch.stroke_width.max(0.0)
+        } else {
+            0.0
+        };
+        self.uniform.hatch_params = Vec4::new(
+            if hatch.angle.is_finite() { hatch.angle } else { 0.0 },
+            spacing,
+            stroke,
+            if hatch.cross { 1.0 } else { 0.0 },
+        );
+        self.uniform.hatch_color = srgb_vec4(hatch.color);
         self
     }
 
@@ -745,6 +894,9 @@ impl SdfMaterial2d {
                 } else {
                     near.ramp_stops
                 },
+                flags: near.flags,
+                hatch_params: near.hatch_params,
+                hatch_color: mixed(a.hatch_color, b.hatch_color),
             },
         }
     }
@@ -761,12 +913,20 @@ pub fn unit_quad() -> Mesh {
     Mesh::from(Rectangle::new(1.0, 1.0))
 }
 
+fn sdf2d_shader_ref() -> ShaderRef {
+    ShaderRef::Path(
+        AssetPath::from_path_buf(bevy::asset::embedded_path!("shader/sdf2d.wesl"))
+            .with_source("embedded"),
+    )
+}
+
 impl Material2d for SdfMaterial2d {
+    fn vertex_shader() -> ShaderRef {
+        sdf2d_shader_ref()
+    }
+
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(
-            AssetPath::from_path_buf(bevy::asset::embedded_path!("shader/sdf2d.wesl"))
-                .with_source("embedded"),
-        )
+        sdf2d_shader_ref()
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {

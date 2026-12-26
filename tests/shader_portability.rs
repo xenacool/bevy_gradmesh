@@ -71,6 +71,7 @@ struct VertexOutput {
 struct View2d {
     clip_from_world: mat4x4<f32>,
     world_position: vec3<f32>,
+    viewport: vec4<f32>,
     color_grading: vec4<f32>,
 };
 struct Globals2d {
@@ -78,6 +79,27 @@ struct Globals2d {
 };
 @group(0) @binding(0) var<uniform> view: View2d;
 @group(0) @binding(1) var<uniform> globals: Globals2d;
+"
+        .into(),
+    );
+
+    resolver.add_module(
+        "bevy_sprite_render::mesh2d::functions".parse().unwrap(),
+        r"
+fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
+    return mat4x4<f32>(
+        vec4<f32>(1.0, 0.0, 0.0, 0.0),
+        vec4<f32>(0.0, 1.0, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 1.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, 1.0),
+    );
+}
+fn mesh2d_position_local_to_world(world_from_local: mat4x4<f32>, vertex_position: vec4<f32>) -> vec4<f32> {
+    return world_from_local * vertex_position;
+}
+fn mesh2d_position_local_to_clip(world_from_local: mat4x4<f32>, vertex_position: vec4<f32>) -> vec4<f32> {
+    return world_from_local * vertex_position;
+}
 "
         .into(),
     );

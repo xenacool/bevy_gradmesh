@@ -8,11 +8,13 @@
 //! [`Polygon2d::to_shape`] and [`Polygon2d::to_extruded_shape`].
 
 mod flatten;
+mod mesh;
 mod ops;
 
 use std::fmt;
 
 use bevy::math::Vec2;
+use bevy::render::mesh::Mesh;
 
 use crate::{Shape, ShapeDetail};
 
@@ -33,6 +35,9 @@ pub enum PathOpError {
     InvalidWidth(f32),
     /// Miter limit was `< 1.0` or non-finite.
     InvalidMiterLimit(f32),
+    /// Dash array was empty, had negative/non-finite lengths, zero total period,
+    /// or a non-finite dash offset.
+    InvalidDashPattern,
 }
 
 impl fmt::Display for PathOpError {
@@ -47,6 +52,9 @@ impl fmt::Display for PathOpError {
             }
             Self::InvalidMiterLimit(m) => {
                 write!(f, "miter limit must be finite and >= 1, got {m}")
+            }
+            Self::InvalidDashPattern => {
+                write!(f, "dash pattern must have finite non-negative lengths with positive period")
             }
         }
     }
@@ -65,6 +73,18 @@ pub enum PathSegment {
     QuadTo { ctrl: Vec2, to: Vec2 },
     /// Cubic Bezier curve from the current point through `ctrl1` and `ctrl2` to `to`.
     CubicTo { ctrl1: Vec2, ctrl2: Vec2, to: Vec2 },
+    /// Elliptical arc from the current point to `to` (SVG `A` parameterization).
+    ///
+    /// `radii` are `(rx, ry)`, `x_rotation` is the ellipse rotation in radians,
+    /// `large_arc` chooses the arc spanning `> PI`, and `sweep` chooses the
+    /// positive-angle (counter-clockwise in Y-up) direction.
+    ArcTo {
+        radii: Vec2,
+        x_rotation: f32,
+        large_arc: bool,
+        sweep: bool,
+        to: Vec2,
+    },
     /// Closes the current subpath back to its starting point.
     Close,
 }
@@ -147,6 +167,77 @@ impl Path2d {
     pub fn cubic_to(&mut self, ctrl1: Vec2, ctrl2: Vec2, to: Vec2) -> &mut Self {
         self.segments.push(PathSegment::CubicTo { ctrl1, ctrl2, to });
         self
+    }
+
+    /// Appends an elliptical arc to `to` (SVG `A` parameterization).
+    pub fn arc_to(
+        &mut self,
+        radii: Vec2,
+        x_rotation: f32,
+        large_arc: bool,
+        sweep: bool,
+        to: Vec2,
+    ) -> &mut Self {
+        self.segments.push(PathSegment::ArcTo {
+            radii,
+            x_rotation,
+            large_arc,
+            sweep,
+            to,
+        });
+        self
+    }
+
+    /// Appends a circular arc to `to` defined by a CAD/DXF `bulge = tan(sweep / 4)`.
+    ///
+    /// Positive `bulge` curves counter-clockwise (left of chord); negative curves
+    /// clockwise; `bulge == 0.0` appends a straight segment.
+    pub fn arc_from_bulge(&mut self, to: Vec2, bulge: f32) -> &mut Self {
+        if !bulge.is_finite() {
+            return self.arc_to(Vec2::splat(f32::NAN), 0.0, false, false, to);
+        }
+        if bulge.abs() <= 1e-7 {
+            return self.line_to(to);
+        }
+        let from = self.current_point();
+        let Some(from) = from else {
+            return self.line_to(to);
+        };
+        let chord = from.distance(to);
+        if chord <= 1e-7 {
+            return self;
+        }
+        let b = bulge.abs();
+        let radius = chord * (1.0 + b * b) / (4.0 * b);
+        let large_arc = b > 1.0;
+        let sweep = bulge > 0.0;
+        self.arc_to(Vec2::splat(radius), 0.0, large_arc, sweep, to)
+    }
+
+    fn current_point(&self) -> Option<Vec2> {
+        let mut start = None;
+        let mut cursor = None;
+        for &seg in &self.segments {
+            match seg {
+                PathSegment::MoveTo(p) => {
+                    start = Some(p);
+                    cursor = Some(p);
+                }
+                PathSegment::LineTo(p)
+                | PathSegment::QuadTo { to: p, .. }
+                | PathSegment::CubicTo { to: p, .. }
+                | PathSegment::ArcTo { to: p, .. } => {
+                    if start.is_none() {
+                        start = Some(p);
+                    }
+                    cursor = Some(p);
+                }
+                PathSegment::Close => {
+                    cursor = start;
+                }
+            }
+        }
+        cursor
     }
 
     /// Closes the current subpath.
@@ -302,8 +393,8 @@ pub enum LineJoin {
     Round,
 }
 
-/// Configuration for [`expand_stroke`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Configuration for [`expand_stroke`] and [`stroke_to_mesh`].
+#[derive(Debug, Clone, PartialEq)]
 pub struct StrokeOptions {
     /// Full stroke width (radius is `width / 2`).
     pub width: f32,
@@ -315,6 +406,11 @@ pub struct StrokeOptions {
     pub join: LineJoin,
     /// Maximum geometric deviation for curve flattening and round caps/joins.
     pub tolerance: f32,
+    /// Optional SVG-style alternating `[dash, gap, ...]` lengths in world units.
+    /// `None` draws a solid stroke with zero heap allocation.
+    pub dash_array: Option<Vec<f32>>,
+    /// Starting phase offset along `dash_array` in world units.
+    pub dash_offset: f32,
 }
 
 impl StrokeOptions {
@@ -327,6 +423,8 @@ impl StrokeOptions {
             end_cap: LineCap::Butt,
             join: LineJoin::Bevel,
             tolerance: DEFAULT_TOLERANCE,
+            dash_array: None,
+            dash_offset: 0.0,
         }
     }
 
@@ -363,6 +461,20 @@ impl StrokeOptions {
     #[must_use]
     pub fn with_tolerance(mut self, tolerance: f32) -> Self {
         self.tolerance = tolerance;
+        self
+    }
+
+    /// Sets an SVG-style alternating `[dash, gap, ...]` pattern in world units.
+    #[must_use]
+    pub fn with_dash_array(mut self, dash_array: impl Into<Vec<f32>>) -> Self {
+        self.dash_array = Some(dash_array.into());
+        self
+    }
+
+    /// Sets the starting phase offset along `dash_array` in world units.
+    #[must_use]
+    pub fn with_dash_offset(mut self, dash_offset: f32) -> Self {
+        self.dash_offset = dash_offset;
         self
     }
 }
@@ -435,10 +547,17 @@ pub fn normalize_path(
     ops::normalize_path_impl(path, fill_rule, tolerance)
 }
 
-/// Expands the stroke of an open or closed [`Path2d`] (including Bezier curves)
-/// into clean, non-self-intersecting editable [`Polygon2d`] contours.
+/// Expands the stroke of an open or closed [`Path2d`] (including Bezier curves,
+/// arcs, and optional dashes) into clean, non-self-intersecting editable
+/// [`Polygon2d`] contours.
 pub fn expand_stroke(path: &Path2d, options: StrokeOptions) -> Result<Vec<Polygon2d>, PathOpError> {
-    ops::expand_stroke_impl(path, options)
+    ops::expand_stroke_impl(path, &options)
+}
+
+/// Directly tessellates a [`Path2d`] stroke (caps, joins, and optional dashes)
+/// into a flat 2D Bevy [`Mesh`] (`+Z` normals) without running a boolean union pass.
+pub fn stroke_to_mesh(path: &Path2d, options: &StrokeOptions) -> Result<Mesh, PathOpError> {
+    mesh::stroke_to_mesh_impl(path, options)
 }
 
 /// Offsets closed [`Polygon2d`] contours outward (`delta > 0`) or inward (`delta < 0`),

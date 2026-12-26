@@ -10,6 +10,7 @@
 // The colour helpers below are shared with `gradmesh2d.wesl`; keep them in sync.
 
 import bevy_sprite_render::mesh2d::{
+    functions::{get_world_from_local, mesh2d_position_local_to_clip, mesh2d_position_local_to_world},
     vertex_output::VertexOutput,
     view_bindings::view,
 };
@@ -199,11 +200,48 @@ struct SdfUniform {
     ramp_colors: array<vec4<f32>, 4>,
     // Ascending ramp stop positions in [0, 1]; w < 0 disables the ramp.
     ramp_stops: vec4<f32>,
+    // x: unit bitmask (1=screen rim, 2=screen border, 4=screen stroke, 8=screen dash),
+    // y: extra screen-space quad padding in logical px, z/w: reserved.
+    flags: vec4<f32>,
+    // x: hatch angle (rad), y: spacing (world units, 0 = off), z: stroke width, w: cross-hatch (>0.5).
+    hatch_params: vec4<f32>,
+    // Hatch line colour (sRGB + alpha).
+    hatch_color: vec4<f32>,
 }
 
 // Material2d bind group is group 2 (view = 0, mesh = 1).
 @group(2) @binding(0)
 var<uniform> sdf: SdfUniform;
+
+struct SdfVertexInput {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+@vertex
+fn vertex(in: SdfVertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    var local_pos = in.position;
+    var uv = in.uv;
+    let extra_px = sdf.flags.y;
+    if (extra_px > 0.0) {
+        let px_per_world = 0.5 * abs(view.clip_from_world[0][0]) * max(view.viewport.z, 1.0);
+        let world_per_px = 1.0 / max(px_per_world, 0.00001);
+        let extent = max(sdf.size.xy + vec2<f32>(sdf.size.w * 2.0), vec2<f32>(0.0001));
+        let pad_world = extra_px * world_per_px;
+        let ratio = (extent + vec2<f32>(pad_world * 2.0)) / extent;
+        local_pos = vec3<f32>(local_pos.x * ratio.x, local_pos.y * ratio.y, local_pos.z);
+        uv = (uv - vec2<f32>(0.5, 0.5)) * ratio + vec2<f32>(0.5, 0.5);
+    }
+    let world_from_local = get_world_from_local(in.instance_index);
+    out.world_position = mesh2d_position_local_to_world(world_from_local, vec4<f32>(local_pos, 1.0));
+    out.position = mesh2d_position_local_to_clip(world_from_local, vec4<f32>(local_pos, 1.0));
+    out.world_normal = in.normal;
+    out.uv = uv;
+    return out;
+}
 
 /// Signed distance to a rounded rectangle with half extents `half_size`.
 fn sd_rounded_rect(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
@@ -220,21 +258,25 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
-/// Analytic unsigned distance to a quadratic Bézier curve `A` -> `B` -> `C` (Inigo Quilez).
-fn sd_quadratic_bezier(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>) -> f32 {
+/// Analytic unsigned distance and closest parameter `t` to a quadratic Bézier curve `A` -> `B` -> `C`.
+fn sd_quadratic_bezier_with_t(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>) -> vec2<f32> {
     let a = B - A;
     let b = A - 2.0 * B + C;
     let c = a * 2.0;
     let d = A - pos;
     let bb = dot(b, b);
     if (bb < 0.000001) {
-        return sd_segment(pos, A, C);
+        let pa = pos - A;
+        let ba = C - A;
+        let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000001), 0.0, 1.0);
+        return vec2<f32>(length(pa - ba * h), h);
     }
     let kk = 1.0 / bb;
     let kx = kk * dot(a, b);
     let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
     let kz = kk * dot(d, a);
     var res = 0.0;
+    var best_t = 0.0;
     let p = ky - kx * kx;
     let p3 = p * p * p;
     let q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
@@ -243,8 +285,8 @@ fn sd_quadratic_bezier(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>)
         h = sqrt(h);
         let x = (vec2<f32>(h, -h) - vec2<f32>(q)) * 0.5;
         let uv = sign(x) * pow(abs(x), vec2<f32>(1.0 / 3.0));
-        let t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
-        let qv = d + (c + b * t) * t;
+        best_t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+        let qv = d + (c + b * best_t) * best_t;
         res = dot(qv, qv);
     } else {
         let z = sqrt(-p);
@@ -254,9 +296,41 @@ fn sd_quadratic_bezier(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>)
         let t = clamp(vec3<f32>(m + m, -n - m, n - m) * z - vec3<f32>(kx), vec3<f32>(0.0), vec3<f32>(1.0));
         let q0 = d + (c + b * t.x) * t.x;
         let q1 = d + (c + b * t.y) * t.y;
-        res = min(dot(q0, q0), dot(q1, q1));
+        let d0 = dot(q0, q0);
+        let d1 = dot(q1, q1);
+        if (d0 <= d1) {
+            res = d0;
+            best_t = t.x;
+        } else {
+            res = d1;
+            best_t = t.y;
+        }
     }
-    return sqrt(res);
+    return vec2<f32>(sqrt(res), best_t);
+}
+
+fn eval_quad_bezier(A: vec2<f32>, B: vec2<f32>, C: vec2<f32>, t: f32) -> vec2<f32> {
+    let u = 1.0 - t;
+    return A * (u * u) + B * (2.0 * u * t) + C * (t * t);
+}
+
+/// Piecewise 4-chord arc-length `(s(t), total_len)` for a quadratic Bézier (zero local arrays).
+fn quad_bezier_arc_length(A: vec2<f32>, B: vec2<f32>, C: vec2<f32>, t_target: f32) -> vec2<f32> {
+    let p0 = A;
+    let p1 = eval_quad_bezier(A, B, C, 0.25);
+    let p2 = eval_quad_bezier(A, B, C, 0.50);
+    let p3 = eval_quad_bezier(A, B, C, 0.75);
+    let p4 = C;
+    let l0 = length(p1 - p0);
+    let l1 = length(p2 - p1);
+    let l2 = length(p3 - p2);
+    let l3 = length(p4 - p3);
+    let total = l0 + l1 + l2 + l3;
+    let s0 = l0 * clamp(t_target * 4.0, 0.0, 1.0);
+    let s1 = l1 * clamp((t_target - 0.25) * 4.0, 0.0, 1.0);
+    let s2 = l2 * clamp((t_target - 0.50) * 4.0, 0.0, 1.0);
+    let s3 = l3 * clamp((t_target - 0.75) * 4.0, 0.0, 1.0);
+    return vec2<f32>(s0 + s1 + s2 + s3, total);
 }
 
 fn op_smooth_union(d1: f32, d2: f32, k: f32) -> f32 {
@@ -375,15 +449,13 @@ fn polygon_vertex(index: i32) -> vec2<f32> {
     return select(pair.xy, pair.zw, (index % 2) == 1);
 }
 
-/// Signed distance to the polygon through the first `count` uniform vertices.
-///
-/// Takes the nearest distance over all edges and flips the sign when the
-/// horizontal ray from `p` crosses an odd number of edges, so concave outlines
-/// and either winding work.
-fn sd_polygon_loop(p: vec2<f32>, count: i32) -> f32 {
+/// Signed distance + `(s, perimeter)` to the polygon through the first `count` uniform vertices.
+fn sd_polygon_loop_with_s(p: vec2<f32>, count: i32) -> vec3<f32> {
     let first = polygon_vertex(0);
     var d = dot(p - first, p - first);
     var s = 1.0;
+    var best_s = 0.0;
+    var perim = 0.0;
     var prev = count - 1;
     for (var i = 0; i < MAX_POLYGON_VERTICES; i = i + 1) {
         if (i >= count) {
@@ -391,20 +463,28 @@ fn sd_polygon_loop(p: vec2<f32>, count: i32) -> f32 {
         }
         let vi = polygon_vertex(i);
         let vj = polygon_vertex(prev);
-        let e = vj - vi;
-        let w = p - vi;
+        let e = vi - vj;
+        let edge_len = length(e);
+        let w = p - vj;
         let t = clamp(dot(w, e) / max(dot(e, e), 0.000001), 0.0, 1.0);
         let b = w - e * t;
-        d = min(d, dot(b, b));
+        let dist_sq = dot(b, b);
+        if (dist_sq < d) {
+            d = dist_sq;
+            best_s = perim + t * edge_len;
+        }
+        perim += edge_len;
+        let wi = p - vi;
+        let e_rev = vj - vi;
         let above = p.y >= vi.y;
         let below = p.y < vj.y;
-        let left = e.x * w.y > e.y * w.x;
+        let left = e_rev.x * wi.y > e_rev.y * wi.x;
         if ((above && below && left) || (!above && !below && !left)) {
             s = -s;
         }
         prev = i;
     }
-    return s * sqrt(d);
+    return vec3<f32>(s * sqrt(d), best_s, perim);
 }
 
 /// Signed distance (positive inside) to the nearest edge of an angular sector,
@@ -494,25 +574,25 @@ fn perimeter_coord(p: vec2<f32>, half_size: vec2<f32>, r: f32, kind: i32) -> vec
 
 /// `(period, dash length)` after snapping, over `span` world units of outline.
 /// Mirrors `Dash2d::pattern` in `src/sdf2d.rs`; keep both in sync.
-fn dash_pattern(span: f32, is_arc: bool) -> vec2<f32> {
+fn dash_pattern(span: f32, is_open: bool, dash_scale: f32) -> vec2<f32> {
     let dash = sdf.dash;
     let snap = i32(round(dash.w));
     if (dash.x < 0.0) {
         let n = max(round(-dash.x), 1.0);
         let r = clamp(dash.y, 0.0, 0.95);
         var period = span / n;
-        if (is_arc && snap == 2) {
+        if (is_open && snap == 2) {
             period = span / (n - r);
         }
         return vec2<f32>(period, period * (1.0 - r));
     }
-    let len = dash.x;
-    let gap = max(dash.y, 0.0);
+    let len = dash.x * dash_scale;
+    let gap = max(dash.y, 0.0) * dash_scale;
     let t0 = len + gap;
     if (snap == 0) {
         return vec2<f32>(t0, len);
     }
-    if (snap == 2 && is_arc) {
+    if (snap == 2 && is_open) {
         let n = max(round((span + gap) / t0), 1.0);
         let k = span / (n * len + (n - 1.0) * gap);
         return vec2<f32>(t0 * k, len * k);
@@ -522,8 +602,35 @@ fn dash_pattern(span: f32, is_arc: bool) -> vec2<f32> {
     return vec2<f32>(t0 * k, len * k);
 }
 
-/// Anti-aliased dash mask (1 inside a dash) for the rim pixel at `p`.
-fn dash_coverage(p: vec2<f32>, half_size: vec2<f32>, is_arc: bool) -> f32 {
+fn dash_mask_from_s(s: f32, span: f32, perimeter: f32, is_open: bool, dash_scale: f32) -> f32 {
+    var dsx = dpdx(s);
+    var dsy = dpdy(s);
+    if (!is_open && perimeter > 0.00001) {
+        dsx = dsx - perimeter * round(dsx / perimeter);
+        dsy = dsy - perimeter * round(dsy / perimeter);
+    }
+    let aa = max(sqrt(dsx * dsx + dsy * dsy), 0.00001);
+
+    let pattern = dash_pattern(span, is_open, dash_scale);
+    let period = pattern.x;
+    let dash_len = pattern.y;
+    if (period <= 0.00001 || period - dash_len <= period * 0.001) {
+        return 1.0;
+    }
+    let q = wrap_to(s + sdf.dash.z * period, period);
+    var dist = -min(q - dash_len, period - q);
+    if (q < dash_len) {
+        dist = min(q, dash_len - q);
+    }
+    var cover = clamp(0.5 + dist / aa, 0.0, 1.0);
+    if (is_open && i32(round(sdf.dash.w)) == 1) {
+        cover = cover * clamp((span - s) / aa - 0.5, 0.0, 1.0);
+    }
+    return cover;
+}
+
+/// Anti-aliased dash mask (1 inside a dash) for rect/ellipse rims.
+fn dash_coverage(p: vec2<f32>, half_size: vec2<f32>, is_arc: bool, dash_scale: f32) -> f32 {
     let kind = i32(round(sdf.shape.x));
     let r = min(sdf.size.z, min(half_size.x, half_size.y));
     let pc = perimeter_coord(p, half_size, r, kind);
@@ -540,31 +647,24 @@ fn dash_coverage(p: vec2<f32>, half_size: vec2<f32>, is_arc: bool) -> f32 {
             span = wrap_to(s_b - s_a, perimeter);
         }
     }
-    // Screen-space rate of change of `s`, with the wrap-around seam removed.
-    var dsx = dpdx(s);
-    var dsy = dpdy(s);
-    dsx = dsx - perimeter * round(dsx / perimeter);
-    dsy = dsy - perimeter * round(dsy / perimeter);
-    let aa = max(sqrt(dsx * dsx + dsy * dsy), 0.00001);
+    return dash_mask_from_s(s, span, perimeter, is_arc, dash_scale);
+}
 
-    let pattern = dash_pattern(span, is_arc);
-    let period = pattern.x;
-    let dash_len = pattern.y;
-    if (period <= 0.00001 || period - dash_len <= period * 0.001) {
-        return 1.0;
+fn eval_sdf_hatch(p: vec2<f32>, angle: f32, spacing: f32, stroke_w: f32, cross: bool) -> f32 {
+    let d = vec2<f32>(cos(angle), sin(angle));
+    let coord1 = dot(p, d);
+    let aa1 = max(fwidth(coord1), 0.00001);
+    let dist1 = abs(fract(coord1 / spacing + 0.5) - 0.5) * spacing - stroke_w * 0.5;
+    let m1 = clamp(0.5 - dist1 / aa1, 0.0, 1.0);
+    if (!cross) {
+        return m1;
     }
-    let q = wrap_to(s + sdf.dash.z * period, period);
-    var dist = -min(q - dash_len, period - q);
-    if (q < dash_len) {
-        dist = min(q, dash_len - q);
-    }
-    var cover = clamp(0.5 + dist / aa, 0.0, 1.0);
-    // With tiling, the next period starts exactly where an arc ends; keep the
-    // anti-aliased leading edge of that dash from bleeding in as a sliver.
-    if (is_arc && i32(round(sdf.dash.w)) == 1) {
-        cover = cover * clamp((span - s) / aa - 0.5, 0.0, 1.0);
-    }
-    return cover;
+    let perp = vec2<f32>(-d.y, d.x);
+    let coord2 = dot(p, perp);
+    let aa2 = max(fwidth(coord2), 0.00001);
+    let dist2 = abs(fract(coord2 / spacing + 0.5) - 0.5) * spacing - stroke_w * 0.5;
+    let m2 = clamp(0.5 - dist2 / aa2, 0.0, 1.0);
+    return max(m1, m2);
 }
 
 @fragment
@@ -581,8 +681,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         0.00001,
     );
 
+    let unit_bits = u32(round(max(sdf.flags.x, 0.0)));
+    let rim_scale = select(1.0, pixel, (unit_bits & 1u) != 0u);
+    let border_scale = select(1.0, pixel, (unit_bits & 2u) != 0u);
+    let stroke_scale = select(1.0, pixel, (unit_bits & 4u) != 0u);
+    let dash_scale = select(1.0, pixel, (unit_bits & 8u) != 0u);
+
     let kind = i32(round(sdf.shape.x));
     var d: f32;
+    var path_s = 0.0;
+    var path_span = 0.0;
     if (kind == 1) {
         d = sd_ellipse(p, half_size);
     } else if (kind == 2) {
@@ -590,21 +698,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (kind == 3) {
         d = sd_star(p, half_size.x, sdf.params.y, sdf.params.x);
     } else if (kind == 4) {
-        d = sd_polygon_loop(p, i32(round(sdf.params.w)));
+        let poly = sd_polygon_loop_with_s(p, i32(round(sdf.params.w)));
+        d = poly.x;
+        path_s = poly.y;
+        path_span = poly.z;
     } else if (kind == 5) {
         let seg = sdf.vertices[0];
-        d = sd_segment(p, seg.xy, seg.zw) - sdf.params.x;
+        let ba = seg.zw - seg.xy;
+        let seg_len = length(ba);
+        let h = clamp(dot(p - seg.xy, ba) / max(dot(ba, ba), 0.000001), 0.0, 1.0);
+        d = length((p - seg.xy) - ba * h) - sdf.params.x * stroke_scale;
+        path_s = h * seg_len;
+        path_span = seg_len;
     } else if (kind == 6) {
         let v0 = sdf.vertices[0];
         let v1 = sdf.vertices[1];
-        d = sd_quadratic_bezier(p, v0.xy, v0.zw, v1.xy) - v1.z;
+        let qb = sd_quadratic_bezier_with_t(p, v0.xy, v0.zw, v1.xy);
+        d = qb.x - v1.z * stroke_scale;
+        let arc = quad_bezier_arc_length(v0.xy, v0.zw, v1.xy, qb.y);
+        path_s = arc.x;
+        path_span = arc.y;
     } else if (kind == 7) {
         d = sd_csg(p, i32(round(sdf.params.w)));
     } else {
         d = sd_rounded_rect(p, half_size, sdf.size.z);
     }
 
-    let rim_width = sdf.shape.y;
+    let rim_width = sdf.shape.y * rim_scale;
     if (rim_width > 0.0) {
         // Hollow outline drawn inside the shape's edge.
         d = max(d, -(d + rim_width));
@@ -616,10 +736,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         d = max(d, -arc_inside_distance(p, sdf.shape.z, span));
     }
 
-    // Dashes only cut rims, and only rect and ellipse have outline arithmetic for them.
     var dash_mask = 1.0;
-    if (rim_width > 0.0 && sdf.dash.x != 0.0 && kind <= 1) {
-        dash_mask = dash_coverage(p, half_size, is_arc);
+    if (sdf.dash.x != 0.0) {
+        if (rim_width > 0.0 && kind <= 1) {
+            dash_mask = dash_coverage(p, half_size, is_arc, dash_scale);
+        } else if (rim_width > 0.0 && kind == 4 && path_span > 0.00001) {
+            dash_mask = dash_mask_from_s(path_s, path_span, path_span, false, dash_scale);
+        } else if ((kind == 5 || kind == 6) && path_span > 0.00001) {
+            dash_mask = dash_mask_from_s(path_s, path_span, path_span, true, dash_scale);
+        }
     }
 
     let coverage = clamp(0.5 - d / pixel, 0.0, 1.0) * dash_mask;
@@ -641,13 +766,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             progress = clamp(dot(pn, dir) / (2.0 * half_range) + 0.5, 0.0, 1.0);
         }
     } else if (mode == 2) {
-        // Radial, fitted to the bounds: 1 at the edge midpoints.
         progress = clamp(length(pn), 0.0, 1.0);
     } else if (mode >= 3) {
-        // Angular, counter-clockwise from the start angle in `gradient.x`.
         let turn = wrap_to(atan2(p.y, p.x) - sdf.gradient.x, TAU) / TAU;
         if (mode == 3) {
-            // Mirrored: back to the first colour at the end, so there is no seam.
             progress = abs(2.0 * turn - 1.0);
         } else {
             progress = turn;
@@ -665,8 +787,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         alpha = mix(sdf.color.w, sdf.secondary_color.w, progress);
     }
 
+    // Optional procedural 2D hatch / cross-hatch overlay inside the fill.
+    if (sdf.hatch_params.y > 0.0) {
+        let h_mask = eval_sdf_hatch(
+            p,
+            sdf.hatch_params.x,
+            sdf.hatch_params.y,
+            max(sdf.hatch_params.z, 0.0001),
+            sdf.hatch_params.w > 0.5,
+        );
+        let h_alpha = h_mask * sdf.hatch_color.w;
+        let h_rgb = srgb_to_linear(sdf.hatch_color.rgb);
+        rgb = mix(rgb, h_rgb, h_alpha);
+        alpha = max(alpha, h_alpha);
+    }
+
     // Single-pass fill + border compositing when border width > 0 and not in rim-only mode.
-    let border_width = sdf.params.z;
+    let border_width = sdf.params.z * border_scale;
     if (border_width > 0.0 && rim_width <= 0.0) {
         let border_mix = clamp(0.5 + (d + border_width) / pixel, 0.0, 1.0);
         let b_rgb = srgb_to_linear(sdf.border_color.rgb);

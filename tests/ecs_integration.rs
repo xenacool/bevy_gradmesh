@@ -403,6 +403,8 @@ mod headless_and_idempotency {
             GradMesh2dPlugin,
             SdfMaterial2dPlugin,
             SdfMaterial2dPlugin,
+            bevy_gradmesh::InstancedSdf2dPlugin,
+            bevy_gradmesh::InstancedSdf2dPlugin,
             StandaloneRenderPlugin,
             StandaloneRenderPlugin,
         ));
@@ -415,6 +417,49 @@ mod headless_and_idempotency {
         app.cleanup();
         assert_headless_assets_and_resources(&app, true);
         spawn_and_despawn_entities(&mut app, true);
+    }
+
+    #[test]
+    fn instanced_sdf2d_batches_1200_heterogeneous_shapes_sorted_by_z_and_layers() {
+        use bevy::camera::visibility::RenderLayers;
+        use bevy_gradmesh::{InstancedSdf2dBatch, Sdf2dBatchRecorder, SdfMaterial2d};
+
+        let mut app = App::new();
+        app.add_plugins(GradMeshPlugin);
+        app.finish();
+        app.cleanup();
+
+        let layers = RenderLayers::layer(2);
+        let mut rec = Sdf2dBatchRecorder::new().with_render_layers(layers.clone());
+        for i in 0..1200_u32 {
+            let mat = match i % 4 {
+                0 => SdfMaterial2d::rect(Vec2::new(16.0, 12.0)).with_corner_radius(3.0),
+                1 => SdfMaterial2d::disc(8.0).with_rim(2.0),
+                2 => SdfMaterial2d::polygon(6, 9.0),
+                _ => SdfMaterial2d::star(5, 10.0, 0.45),
+            };
+            // Push in reverse z order to verify back-to-front sorting.
+            let z = (1200 - i) as f32 * 0.01;
+            rec.push(&mat, Vec2::new((i % 40) as f32 * 20.0, (i / 40) as f32 * 20.0), z, 0.1 * i as f32);
+        }
+        assert_eq!(rec.len(), 1200);
+
+        let entity = {
+            let world = app.world_mut();
+            let quad = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(bevy_gradmesh::unit_quad());
+            let batch = rec.build_batch(quad);
+            world.spawn((batch, layers.clone())).id()
+        };
+
+        let batch = app.world().get::<InstancedSdf2dBatch>(entity).unwrap();
+        assert_eq!(batch.instances.len(), 1200);
+        assert_eq!(batch.layers, layers);
+        assert!(
+            batch.instances.windows(2).all(|w| w[0].xform.z <= w[1].xform.z),
+            "instances must be sorted back-to-front by z"
+        );
     }
 
     proptest! {

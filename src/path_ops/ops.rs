@@ -14,7 +14,7 @@ use i_overlay::mesh::float::style::{
     LineCap as IoLineCap, LineJoin as IoLineJoin, OutlineStyle, StrokeStyle,
 };
 
-use super::flatten::validate_tolerance;
+use super::flatten::{slice_dashed_subpaths, validate_tolerance};
 use super::{
     BoolOp, FillRule, LineCap, LineJoin, OffsetOptions, Path2d, PathOpError, Polygon2d,
     StrokeOptions,
@@ -191,7 +191,7 @@ fn to_io_cap(cap: LineCap, radius: f32, tolerance: f32) -> IoLineCap<[f32; 2]> {
 
 pub(super) fn expand_stroke_impl(
     path: &Path2d,
-    options: StrokeOptions,
+    options: &StrokeOptions,
 ) -> Result<Vec<Polygon2d>, PathOpError> {
     if !options.width.is_finite() || options.width < 0.0 {
         return Err(PathOpError::InvalidWidth(options.width));
@@ -200,7 +200,10 @@ pub(super) fn expand_stroke_impl(
     let radius = options.width * 0.5;
     let join = validate_join(options.join, radius, tol)?;
 
-    let subpaths = path.flatten(tol)?;
+    let mut subpaths = path.flatten(tol)?;
+    if let Some(ref dashes) = options.dash_array {
+        subpaths = slice_dashed_subpaths(subpaths, dashes, options.dash_offset)?;
+    }
     if options.width == 0.0 || subpaths.is_empty() {
         return Ok(Vec::new());
     }

@@ -436,8 +436,116 @@ fn orient2d(a: Vec2, b: Vec2, c: Vec2) -> f64 {
 /// prioritising well-conditioned ears.
 const FLAT_SIN: f64 = 1e-6;
 
+/// Spatial grid indexing non-well-conditioned (reflex and near-collinear)
+/// vertices for fast ear-blocker queries.
+struct ReflexGrid {
+    lo: Vec2,
+    inv_cell: Vec2,
+    dim: usize,
+    cells: Vec<Vec<usize>>,
+    /// Cell index currently holding each vertex (`usize::MAX` if not indexed).
+    slot: Vec<usize>,
+}
+
+impl ReflexGrid {
+    fn new(pts: &[Vec2], lo: Vec2, hi: Vec2) -> Self {
+        let n = pts.len();
+        let dim = ((n as f64).sqrt().ceil() as usize).clamp(4, 64);
+        let span = (hi - lo).max(Vec2::splat(1e-6));
+        let inv_cell = Vec2::new(dim as f32 / span.x, dim as f32 / span.y);
+        Self {
+            lo,
+            inv_cell,
+            dim,
+            cells: vec![Vec::new(); dim * dim],
+            slot: vec![usize::MAX; n],
+        }
+    }
+
+    #[inline]
+    fn cell_coords(&self, p: Vec2) -> (usize, usize) {
+        let gx = (((p.x - self.lo.x) * self.inv_cell.x).floor() as isize)
+            .clamp(0, self.dim as isize - 1) as usize;
+        let gy = (((p.y - self.lo.y) * self.inv_cell.y).floor() as isize)
+            .clamp(0, self.dim as isize - 1) as usize;
+        (gx, gy)
+    }
+
+    #[inline]
+    fn insert(&mut self, v: usize, p: Vec2) {
+        if self.slot[v] != usize::MAX {
+            return;
+        }
+        let (gx, gy) = self.cell_coords(p);
+        let ci = gy * self.dim + gx;
+        self.cells[ci].push(v);
+        self.slot[v] = ci;
+    }
+
+    #[inline]
+    fn remove(&mut self, v: usize) {
+        let ci = self.slot[v];
+        if ci == usize::MAX {
+            return;
+        }
+        let cell = &mut self.cells[ci];
+        if let Some(pos) = cell.iter().position(|&x| x == v) {
+            cell.swap_remove(pos);
+        }
+        self.slot[v] = usize::MAX;
+    }
+
+    fn count_blockers(
+        &self,
+        pts: &[Vec2],
+        alive: &[bool],
+        p: usize,
+        c: usize,
+        nx: usize,
+        eps: f64,
+        relaxed: bool,
+        first_only: bool,
+    ) -> usize {
+        let (a, b, d) = (pts[p], pts[c], pts[nx]);
+        let tri_lo = a.min(b).min(d);
+        let tri_hi = a.max(b).max(d);
+        let (x0, y0) = self.cell_coords(tri_lo);
+        let (x1, y1) = self.cell_coords(tri_hi);
+        let mut count = 0;
+        for gy in y0..=y1 {
+            let row = gy * self.dim;
+            for gx in x0..=x1 {
+                for &r in &self.cells[row + gx] {
+                    if !alive[r] || r == p || r == c || r == nx {
+                        continue;
+                    }
+                    let q = pts[r];
+                    if same(q, a) || same(q, b) || same(q, d) {
+                        continue;
+                    }
+                    let s1 = orient2d(a, b, q);
+                    let s2 = orient2d(b, d, q);
+                    let s3 = orient2d(d, a, q);
+                    let inside = if relaxed {
+                        s1 > eps && s2 > eps && s3 > eps
+                    } else {
+                        s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0
+                    };
+                    if inside {
+                        count += 1;
+                        if first_only {
+                            return count;
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+}
+
 /// Ear clipping for a counter-clockwise ring that may contain bridge
-/// duplicates.
+/// duplicates, backed by a doubly-linked list and a 2D spatial reflex grid.
 pub(super) fn ear_clip(pts: &[Vec2]) -> Vec<u32> {
     let n = pts.len();
     let mut out = Vec::with_capacity(n.saturating_sub(2) * 3);
@@ -452,119 +560,256 @@ pub(super) fn ear_clip(pts: &[Vec2]) -> Vec<u32> {
     let scale = (hi - lo).max_element().max(1e-6) as f64;
     let eps = 1e-7 * scale * scale;
 
-    let mut idx: Vec<usize> = (0..n).collect();
-    let mut start = 0;
-    while idx.len() > 3 {
-        let len = idx.len();
-        let at = |i: usize| (idx[(i + len - 1) % len], idx[i], idx[(i + 1) % len]);
+    let mut prev: Vec<usize> = (0..n).map(|i| (i + n - 1) % n).collect();
+    let mut next: Vec<usize> = (0..n).map(|i| (i + 1) % n).collect();
+    let mut alive = vec![true; n];
+    let mut remaining = n;
 
-        // Collapse consecutive duplicates (zero-length bridge residue) and
-        // zero-area 180-degree fold-back spikes where `pts[p] == pts[nx]` so
-        // opposite bridge half-edges cancel cleanly while all forward collinear
-        // boundary vertices remain matched 1-to-1 with side walls.
-        if let Some(i) = (0..len).find(|&i| {
-            let (p, c, nx) = at(i);
-            same(pts[p], pts[c]) || same(pts[p], pts[nx])
-        }) {
-            idx.remove(i);
-            start = i.saturating_sub(1);
-            continue;
+    let mut cross = vec![0.0_f64; n];
+    let mut well_cond = vec![false; n];
+    let mut pos_f32 = vec![false; n];
+    let mut grid = ReflexGrid::new(pts, lo, hi);
+
+    let update_vertex = |v: usize,
+                         prev: &[usize],
+                         next: &[usize],
+                         cross: &mut [f64],
+                         well_cond: &mut [bool],
+                         pos_f32: &mut [bool],
+                         grid: &mut ReflexGrid| {
+        let p = prev[v];
+        let nx = next[v];
+        let c_val = orient2d(pts[p], pts[v], pts[nx]);
+        let p32 = (pts[v] - pts[p]).perp_dot(pts[nx] - pts[p]) > 0.0;
+        let local = (pts[v] - pts[p]).length() as f64 * (pts[nx] - pts[v]).length() as f64;
+        let wc = c_val > eps.max(FLAT_SIN * local) && p32;
+        cross[v] = c_val;
+        well_cond[v] = wc;
+        pos_f32[v] = c_val > 0.0 && p32;
+        if wc {
+            grid.remove(v);
+        } else {
+            grid.insert(v, pts[v]);
+        }
+    };
+
+    for v in 0..n {
+        update_vertex(v, &prev, &next, &mut cross, &mut well_cond, &mut pos_f32, &mut grid);
+    }
+
+    let remove_node = |v: usize,
+                       prev: &mut [usize],
+                       next: &mut [usize],
+                       alive: &mut [bool],
+                       remaining: &mut usize,
+                       cross: &mut [f64],
+                       well_cond: &mut [bool],
+                       pos_f32: &mut [bool],
+                       grid: &mut ReflexGrid|
+     -> usize {
+        let p = prev[v];
+        let nx = next[v];
+        next[p] = nx;
+        prev[nx] = p;
+        alive[v] = false;
+        *remaining -= 1;
+        grid.remove(v);
+        if *remaining >= 3 {
+            update_vertex(p, prev, next, cross, well_cond, pos_f32, grid);
+            update_vertex(nx, prev, next, cross, well_cond, pos_f32, grid);
+        }
+        p
+    };
+
+    // Initial pass to collapse consecutive duplicates and 180-degree fold-back spikes.
+    let mut head = 0usize;
+    let mut scan_left = remaining;
+    let mut cur = head;
+    while remaining > 3 && scan_left > 0 {
+        let p = prev[cur];
+        let nx = next[cur];
+        if same(pts[p], pts[cur]) || same(pts[p], pts[nx]) {
+            head = remove_node(
+                cur,
+                &mut prev,
+                &mut next,
+                &mut alive,
+                &mut remaining,
+                &mut cross,
+                &mut well_cond,
+                &mut pos_f32,
+                &mut grid,
+            );
+            cur = head;
+            scan_left = remaining;
+        } else {
+            cur = nx;
+            scan_left -= 1;
+        }
+    }
+
+    let collapse_local_spikes = |start_node: usize,
+                                 prev: &mut [usize],
+                                 next: &mut [usize],
+                                 alive: &mut [bool],
+                                 remaining: &mut usize,
+                                 cross: &mut [f64],
+                                 well_cond: &mut [bool],
+                                 pos_f32: &mut [bool],
+                                 grid: &mut ReflexGrid|
+     -> usize {
+        let mut anchor = start_node;
+        loop {
+            if *remaining <= 3 {
+                return anchor;
+            }
+            let candidates = [anchor, next[anchor], prev[anchor]];
+            let mut removed = false;
+            for v in candidates {
+                if !alive[v] {
+                    continue;
+                }
+                let p = prev[v];
+                let nx = next[v];
+                if same(pts[p], pts[v]) || same(pts[p], pts[nx]) {
+                    anchor = remove_node(
+                        v, prev, next, alive, remaining, cross, well_cond, pos_f32, grid,
+                    );
+                    removed = true;
+                    break;
+                }
+            }
+            if !removed {
+                return anchor;
+            }
+        }
+    };
+
+    // Main ear-clipping loop: scan from `head`, preferring well-conditioned clean ears.
+    while remaining > 3 {
+        head = collapse_local_spikes(
+            head,
+            &mut prev,
+            &mut next,
+            &mut alive,
+            &mut remaining,
+            &mut cross,
+            &mut well_cond,
+            &mut pos_f32,
+            &mut grid,
+        );
+        if remaining <= 3 {
+            break;
         }
 
-        let crosses: Vec<f64> = (0..len)
-            .map(|i| {
-                let (p, c, nx) = at(i);
-                orient2d(pts[p], pts[c], pts[nx])
-            })
-            .collect();
+        // Fast path: scan once around the ring for a well-conditioned zero-blocker ear.
+        let mut chosen: Option<usize> = None;
+        let mut v = head;
+        for _ in 0..remaining {
+            if well_cond[v]
+                && grid.count_blockers(pts, &alive, prev[v], v, next[v], eps, false, true) == 0
+            {
+                chosen = Some(v);
+                break;
+            }
+            v = next[v];
+        }
 
-        let is_well_conditioned = |i: usize| -> bool {
-            let (p, c, nx) = at(i);
-            let local = (pts[c] - pts[p]).length() as f64 * (pts[nx] - pts[c]).length() as f64;
-            crosses[i] > eps.max(FLAT_SIN * local)
-                && (pts[c] - pts[p]).perp_dot(pts[nx] - pts[p]) > 0.0
-        };
-
-        // Reflex and (near-)collinear vertices can block an ear diagonal; including
-        // near-collinear vertices prevents an opposite corner from cutting across
-        // a straight run and stranding a zero-area collinear remainder.
-        let reflex: Vec<usize> = (0..len).filter(|&i| !is_well_conditioned(i)).collect();
-        // Blockers of the ear at `i`: exact boundary-inclusive when `relaxed`
-        // is false, strictly interior by more than `eps` when it is true.
-        let blockers = |i: usize, relaxed: bool, first_only: bool| -> usize {
-            let (p, c, nx) = at(i);
-            let (a, b, d) = (pts[p], pts[c], pts[nx]);
-            let mut count = 0;
-            for &r in &reflex {
-                if r == i || r == (i + 1) % len || r == (i + len - 1) % len {
-                    continue;
-                }
-                let q = pts[idx[r]];
-                if same(q, a) || same(q, b) || same(q, d) {
-                    continue;
-                }
-                let s1 = orient2d(a, b, q);
-                let s2 = orient2d(b, d, q);
-                let s3 = orient2d(d, a, q);
-                let inside = if relaxed {
-                    s1 > eps && s2 > eps && s3 > eps
-                } else {
-                    s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0
-                };
-                if inside {
-                    count += 1;
-                    if first_only {
+        // Fallback ladder only when no strict well-conditioned ear exists.
+        if chosen.is_none() {
+            let mut best_relaxed_wc = None;
+            let mut best_strict_pos = None;
+            let mut best_relaxed_pos = None;
+            let mut best_min_blockers: Option<(usize, usize, f64)> = None;
+            let mut v = head;
+            for _ in 0..remaining {
+                let (p, nx) = (prev[v], next[v]);
+                if well_cond[v] && best_relaxed_wc.is_none() {
+                    if grid.count_blockers(pts, &alive, p, v, nx, eps, true, true) == 0 {
+                        best_relaxed_wc = Some(v);
                         break;
                     }
                 }
+                if pos_f32[v] {
+                    if best_strict_pos.is_none()
+                        && grid.count_blockers(pts, &alive, p, v, nx, eps, false, true) == 0
+                    {
+                        best_strict_pos = Some(v);
+                    } else if best_relaxed_pos.is_none()
+                        && grid.count_blockers(pts, &alive, p, v, nx, eps, true, true) == 0
+                    {
+                        best_relaxed_pos = Some(v);
+                    } else {
+                        let b = grid.count_blockers(pts, &alive, p, v, nx, eps, true, false);
+                        let better = match best_min_blockers {
+                            None => true,
+                            Some((_, bb, bc)) => b < bb || (b == bb && cross[v] > bc),
+                        };
+                        if better {
+                            best_min_blockers = Some((v, b, cross[v]));
+                        }
+                    }
+                }
+                v = nx;
             }
-            count
-        };
+            chosen = best_relaxed_wc
+                .or(best_strict_pos)
+                .or(best_relaxed_pos)
+                .or_else(|| best_min_blockers.map(|(v, _, _)| v));
+        }
 
-        let is_positive_f32 = |i: usize| -> bool {
-            let (p, c, nx) = at(i);
-            crosses[i] > 0.0 && (pts[c] - pts[p]).perp_dot(pts[nx] - pts[p]) > 0.0
-        };
-
-        // Ladder: prefer well-conditioned clean ears first so collinear runs
-        // clip from real corners without sliver triangles, then well-conditioned
-        // boundary-relaxed ears, then smaller positive-area ears, then the convex
-        // vertex cutting the fewest blockers.
-        let order = || (0..len).map(|k| (start + k) % len);
-        let ear = order()
-            .find(|&i| is_well_conditioned(i) && blockers(i, false, true) == 0)
-            .or_else(|| order().find(|&i| is_well_conditioned(i) && blockers(i, true, true) == 0))
-            .or_else(|| order().find(|&i| is_positive_f32(i) && blockers(i, false, true) == 0))
-            .or_else(|| order().find(|&i| is_positive_f32(i) && blockers(i, true, true) == 0))
-            .or_else(|| {
-                order()
-                    .filter(|&i| is_positive_f32(i))
-                    .min_by(|&x, &y| {
-                        blockers(x, true, false)
-                            .cmp(&blockers(y, true, false))
-                            .then(crosses[y].total_cmp(&crosses[x]))
-                    })
-            });
-        match ear {
-            Some(i) => {
-                let (p, c, nx) = at(i);
-                out.extend_from_slice(&[p as u32, c as u32, nx as u32]);
-                idx.remove(i);
-                start = i.saturating_sub(1);
+        match chosen {
+            Some(v) => {
+                let (p, nx) = (prev[v], next[v]);
+                out.extend_from_slice(&[p as u32, v as u32, nx as u32]);
+                head = remove_node(
+                    v,
+                    &mut prev,
+                    &mut next,
+                    &mut alive,
+                    &mut remaining,
+                    &mut cross,
+                    &mut well_cond,
+                    &mut pos_f32,
+                    &mut grid,
+                );
             }
             None => {
-                // No convex vertex left: the remainder has no area to fill.
-                let i = (0..len)
-                    .min_by(|&x, &y| crosses[x].abs().total_cmp(&crosses[y].abs()))
-                    .unwrap_or(0);
-                idx.remove(i);
+                // No convex vertex left: drop the flattest remaining vertex.
+                let mut drop_v = head;
+                let mut min_abs = cross[head].abs();
+                let mut v = next[head];
+                for _ in 1..remaining {
+                    let a = cross[v].abs();
+                    if a < min_abs {
+                        min_abs = a;
+                        drop_v = v;
+                    }
+                    v = next[v];
+                }
+                head = remove_node(
+                    drop_v,
+                    &mut prev,
+                    &mut next,
+                    &mut alive,
+                    &mut remaining,
+                    &mut cross,
+                    &mut well_cond,
+                    &mut pos_f32,
+                    &mut grid,
+                );
             }
         }
     }
-    if idx.len() == 3 {
-        let (a, b, c) = (pts[idx[0]], pts[idx[1]], pts[idx[2]]);
-        if orient2d(a, b, c) > 0.0 && (b - a).perp_dot(c - a) > 0.0 {
-            out.extend_from_slice(&[idx[0] as u32, idx[1] as u32, idx[2] as u32]);
+
+    if remaining == 3 {
+        let a = head;
+        let b = next[a];
+        let c = next[b];
+        if orient2d(pts[a], pts[b], pts[c]) > 0.0
+            && (pts[b] - pts[a]).perp_dot(pts[c] - pts[a]) > 0.0
+        {
+            out.extend_from_slice(&[a as u32, b as u32, c as u32]);
         }
     }
     out

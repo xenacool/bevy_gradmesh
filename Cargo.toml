@@ -1,6 +1,6 @@
 [package]
 name = "bevy_gradmesh"
-version = "0.4.1"
+version = "0.4.2"
 authors = ["Jessica Collins (https://github.com/xenacool)"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -209,3 +209,12 @@ required-features = ["path-ops"]
 name = "path_stroke_offset"
 path = "examples/path_stroke_offset.rs"
 required-features = ["path-ops"]
+
+[[example]]
+name = "sdf_2d_patterns"
+path = "examples/sdf_2d_patterns.rs"
+required-features = ["path-ops"]
+
+[[example]]
+name = "instanced_2d"
+path = "examples/instanced_2d.rs"

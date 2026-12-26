@@ -38,5 +38,7 @@ Screenshots for every example are packaged in a zip archive attached to each [Gi
 | `lerp_2d` | 2D flat shape morphing via `Shape::lerp` and `Mesh2d` without PBR |
 | `path_booleans` | Animated cubic-Bezier 2D boolean clipping (`Union`, `Intersect`, `Subtract`, `Xor`, and exploded `Divide`) rendered as `Mesh2d` |
 | `path_stroke_offset` | `expand_stroke` caps/joins/closed rings and `offset_polygons` concentric inflate, pinch-off deflate, and holed polygon offsetting |
+| `sdf_2d_patterns` | Screen-space (`px`) SDF widths, dashed segments/curves/polygons, 2D stripes/noise/hatch, `PathSegment::ArcTo`, and direct `stroke_to_mesh` |
+| `instanced_2d` | 1,200 heterogeneous 2D SDF shapes batched into a single GPU instanced draw call via `Sdf2dBatchRecorder` |
 
 Run any example with `cargo run --example <name>`. The examples listed under Features in [Getting Started](./getting-started.md) also run with `--no-default-features`.

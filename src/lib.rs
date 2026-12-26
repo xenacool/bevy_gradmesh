@@ -77,7 +77,7 @@ pub use mesh::{mesh_utils, outline, polyline_gpu, spline};
 #[cfg(feature = "pbr")]
 pub use render::{instanced_render, material_interning};
 pub(crate) use render::render_pipeline;
-pub use render::{appearance, batch, culling, deformation, immediate, lod, retained};
+pub use render::{appearance, batch, culling, deformation, immediate, instanced_2d, lod, retained};
 
 pub use appearance::{AppearanceSnapshot, AppearanceType};
 pub use batch::{
@@ -86,6 +86,9 @@ pub use batch::{
 };
 pub use deformation::{Deformation, DeformationParams, DeformationType};
 pub use immediate::{BillboardMode, DepthTest, DepthWrite, RenderState};
+pub use instanced_2d::{
+    InstancedSdf2dBatch, InstancedSdf2dPlugin, Sdf2dBatchRecorder, Sdf2dInstance,
+};
 #[cfg(feature = "pbr")]
 pub use immediate::ImmediateRecorder;
 #[cfg(feature = "pbr")]
@@ -110,14 +113,14 @@ pub use outline::{arch, blob, rounded_rectangle};
 pub use path_ops::{
     BoolOp, FillRule, FlattenedSubpath, LineCap, LineJoin, OffsetOptions, Path2d, PathOpError,
     PathSegment, Polygon2d, StrokeOptions, boolean_paths, boolean_polygons, expand_stroke,
-    normalize_path, offset_path, offset_polygons,
+    normalize_path, offset_path, offset_polygons, stroke_to_mesh,
 };
 pub use plugin::{GradMeshMobilePlugin, GradMeshPlugin, MeshCache};
 pub use render_pipeline::InstancedStats;
 pub use retained::{GradMeshHandle, RetainedWorld};
 pub use sdf2d::{
-    Dash2d, DashSnap, SdfCsgOp, SdfCsgPrimitive, SdfGradient, SdfKind, SdfMaterial2d,
-    SdfMaterial2dPlugin, unit_quad,
+    Dash2d, DashSnap, SdfCsgOp, SdfCsgPrimitive, SdfGradient, SdfHatch, SdfKind, SdfMaterial2d,
+    SdfMaterial2dPlugin, SdfUnits, unit_quad,
 };
 pub use sdf2d_polygon::SdfPolygonError;
 pub use shape::{
