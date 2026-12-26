@@ -605,7 +605,7 @@ fn dash_pattern(span: f32, is_open: bool, dash_scale: f32) -> vec2<f32> {
 fn dash_mask_from_s(s: f32, span: f32, perimeter: f32, is_open: bool, dash_scale: f32) -> f32 {
     var dsx = dpdx(s);
     var dsy = dpdy(s);
-    if (!is_open && perimeter > 0.00001) {
+    if (perimeter > 0.00001) {
         dsx = dsx - perimeter * round(dsx / perimeter);
         dsy = dsy - perimeter * round(dsy / perimeter);
     }
