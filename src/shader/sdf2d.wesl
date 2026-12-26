@@ -227,7 +227,7 @@ fn vertex(in: SdfVertexInput) -> VertexOutput {
     var uv = in.uv;
     let extra_px = sdf.flags.y;
     if (extra_px > 0.0) {
-        let px_per_world = 0.5 * abs(view.clip_from_world[0][0]) * max(view.viewport.z, 1.0);
+        let px_per_world = 0.5 * length(view.clip_from_world[0].xy) * max(view.viewport.z, 1.0);
         let world_per_px = 1.0 / max(px_per_world, 0.00001);
         let extent = max(sdf.size.xy + vec2<f32>(sdf.size.w * 2.0), vec2<f32>(0.0001));
         let pad_world = extra_px * world_per_px;

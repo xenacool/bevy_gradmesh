@@ -9,8 +9,9 @@ first (mobile or desktop, 2D or 3D), then by the number of shapes.
 | Material (`GradMeshMaterial`) | 3D | yes | full PBR | A few to a few hundred lit shapes, picking, shadows, height bands |
 | Instanced (`BatchRecorder`, `RetainedWorld`) | 3D | yes | PBR | Thousands of similar shapes, animated appearance |
 | Standalone (`StandaloneRenderPlugin`) | 3D | no | none | Mobile GPUs, flat-shaded crowds, anything that must avoid PBR |
-| Mesh2d gradient (`GradMeshMaterial2d`) | 2D | no | none | Any 2D shape that comes from `Shape::build_2d` (polygons with holes, per-vertex colours, outlines) |
-| SDF 2D (`SdfMaterial2d`) | 2D | no | none | Discs, ellipses, rounded rectangles, polygons and stars with rims and arcs; dashes on rectangles and ellipses |
+| Mesh2d gradient (`GradMeshMaterial2d`) | 2D | no | none | Any 2D shape from `Shape::build_2d` (polygons with holes, per-vertex colours, 2D stripes/noise hatching) |
+| SDF 2D (`SdfMaterial2d`) | 2D | no | none | Discs, ellipses, rounded rects, polygons, stars, segments, quadratic Beziers, CSG, screen-space `px` widths, dashes, and hatching |
+| Instanced SDF 2D (`Sdf2dBatchRecorder`) | 2D | no | none | Thousands of heterogeneous `Rect`/`Ellipse`/`Polygon`/`Star` SDFs in a single WebGL2-safe draw call |
 
 ## Material
 
@@ -42,7 +43,9 @@ Bevy's `PbrPlugin` disabled).
 
 `Shape::build_2d()` returns flat geometry in the XY plane. Pair it with
 `Style::build_2d()` (a `GradMeshMaterial2d`) and `Camera2d`. Every shape kind
-works, but each distinct parameter set is a distinct mesh.
+works, including procedural `Style::with_stripes` and `Style::with_noise` with
+`fwidth`-calibrated anti-aliasing in both `DirectionSpace::Local` and
+`DirectionSpace::World`, though each distinct parameter set is a distinct mesh.
 
 ### Solids and `build_2d`
 
@@ -97,9 +100,7 @@ Gradients: `with_colors` (linear, along `with_gradient_direction`),
 (mirrored, no seam) and `with_angular_sweep(start)` (one turn, hard seam). All of
 them blend in the chosen `MixSpace`.
 
-Dashes (`Dash2d`) apply to rims of rectangles and ellipses; polygons and stars draw a solid rim.
-Give a length and a gap in world units, or a count and a gap ratio. The snap mode decides how
-the pattern fits the outline:
+Dashes (`Dash2d`) apply to rims of rectangles, ellipses, and `ArbitraryPolygon`s, as well as open `Segment` and `QuadraticBezier` strokes. Give a length and a gap in world units (`Dash2d::by_length`), logical screen pixels (`Dash2d::by_screen_px`), or a count and gap ratio (`Dash2d::by_count`). Use `with_screen_rim`, `with_screen_border`, and `with_screen_stroke` to keep line weights constant in logical pixels across orthographic zoom, and `with_hatch(SdfHatch::new(...))` for single-quad diagonal or cross-hatched fills. The snap mode decides how the pattern fits the outline:
 
 * `Off` keeps the pattern as given and cuts it where the outline starts and ends.
 * `Tiling` rounds the number of periods to a whole number and rescales the period,
@@ -117,6 +118,10 @@ dashes meet in a mitre. `Transform` scale must be `SdfMaterial2d::quad_scale()`.
 *Dashed rims compared across `Off`, `Tiling`, `EndToEnd` and count-based snap modes. Run `cargo run --example sdf_dash_gallery` to reproduce it.*
 
 *`FlatShape::sdf_2d()` conversion and `SdfMaterial2d::lerp` morphing discs into rounded rectangles, solid rims into dashed rims, stars and polygons on one shared quad. Run `cargo run --example sdf_lerp --no-default-features` to reproduce it.*
+
+## Instanced SDF 2D
+
+For scenes with hundreds or thousands of distinct 2D markers, ports, grid cells, or vector annotations, use `Sdf2dBatchRecorder` (powered by `InstancedSdf2dPlugin`, registered automatically with `GradMeshPlugin`). It batches heterogeneous `Rect`, `Ellipse`/`Disc`, `Polygon`, and `Star` shapes onto one shared `unit_quad()` in a single `Transparent2d` draw call with `RenderLayers`, alpha blending, and back-to-front `z` sorting, using only `@group(0)` view bindings so it runs on WebGL2 downlevel backends without dynamic UBO offsets. Run `cargo run --example instanced_2d` to see 1,200 heterogeneous SDF shapes rendered in one draw call.
 
 ## Without PBR: the `pbr` feature and `for_mobile()`
 
