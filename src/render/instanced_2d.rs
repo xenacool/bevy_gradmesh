@@ -106,6 +106,12 @@ impl Sdf2dBatchRecorder {
     }
 
     /// Appends one [`SdfMaterial2d`] instance at `(position, z)` with `rotation_z` radians.
+    ///
+    /// Supports `Rect`, `Ellipse`/`Disc`, `Polygon`, and `Star` shapes (with rims,
+    /// arcs, borders, gradients, and screen-space rim/border widths). Vertex-array
+    /// kinds (`ArbitraryPolygon`, `Segment`, `QuadraticBezier`, `Csg`) fall back
+    /// to a rounded rectangle because per-shape vertex tables do not fit in the
+    /// 144-byte per-instance stride.
     pub fn push(&mut self, material: &SdfMaterial2d, position: Vec2, z: f32, rotation_z: f32) {
         self.instances
             .push(Sdf2dInstance::from_material(material, position, z, rotation_z));
