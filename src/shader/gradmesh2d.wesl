@@ -378,6 +378,41 @@ fn gradient_progress_2d(uv: vec2<f32>, anim_angle: f32) -> f32 {
     return clamp(length(p), 0.0, 1.0);
 }
 
+fn hash_2d(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(127.1, 311.7));
+    let d = dot(q, q + vec2<f32>(19.19, 47.37));
+    return fract((q.x + q.y) * d);
+}
+
+fn value_noise_2d(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash_2d(i);
+    let b = hash_2d(i + vec2<f32>(1.0, 0.0));
+    let c = hash_2d(i + vec2<f32>(0.0, 1.0));
+    let d = hash_2d(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn eval_stripes_2d(coord: vec2<f32>, dir_xy: vec2<f32>, freq: f32, cross: bool) -> f32 {
+    let len = length(dir_xy);
+    let d = select(vec2<f32>(0.0, 1.0), dir_xy / max(len, 0.00001), len > 0.00001);
+    let phase = dot(coord, d) * freq;
+    let aa = max(fwidth(phase), 0.00001);
+    let s1 = abs(fract(phase) - 0.5) - 0.25;
+    let m1 = clamp(0.5 - s1 / aa, 0.0, 1.0);
+    if (!cross) {
+        return m1;
+    }
+    let perp = vec2<f32>(-d.y, d.x);
+    let phase2 = dot(coord, perp) * freq;
+    let aa2 = max(fwidth(phase2), 0.00001);
+    let s2 = abs(fract(phase2) - 0.5) - 0.25;
+    let m2 = clamp(0.5 - s2 / aa2, 0.0, 1.0);
+    return max(m1, m2);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let speed = appearance.x;
@@ -404,6 +439,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         rgb = mix(rgb, srgb_to_linear(gradmesh.secondary_color.rgb), k);
     } else if (animated && anim_type == 2) {
         rgb = hue_rotate(rgb, anim_angle);
+    }
+
+    // Procedural Noise and Stripes (2D hatching) with fwidth-calibrated AA.
+    let pat_coord = select(in.uv, in.world_position.xy, gradmesh.noise.z > 0.5);
+    if (gradmesh.noise.y > 0.0) {
+        let n = value_noise_2d(pat_coord * max(gradmesh.noise.x, 0.0001));
+        rgb = rgb * (1.0 + (n - 0.5) * 2.0 * gradmesh.noise.y);
+    }
+    if (gradmesh.stripes_amount.x > 0.0) {
+        let stripe_mask = eval_stripes_2d(
+            pat_coord,
+            gradmesh.stripes.xy,
+            max(gradmesh.stripes.w, 0.0001),
+            gradmesh.stripes_amount.y > 0.5,
+        );
+        let stripe_factor = mix(1.0 - gradmesh.stripes_amount.x, 1.0, stripe_mask);
+        rgb = rgb * stripe_factor;
     }
 
 @if(VERTEX_COLORS) {

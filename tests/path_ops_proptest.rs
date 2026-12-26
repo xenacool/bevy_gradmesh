@@ -15,9 +15,9 @@ use bevy::mesh::{Indices, Mesh, VertexAttributeValues};
 use bevy_gradmesh::path_ops::{
     BoolOp, FillRule, LineCap, LineJoin, OffsetOptions, Path2d, PathOpError, Polygon2d,
     StrokeOptions, boolean_paths, boolean_polygons, expand_stroke, normalize_path, offset_path,
-    offset_polygons,
+    offset_polygons, stroke_to_mesh,
 };
-use bevy_gradmesh::{GradMeshPlugin, ShapeDetail};
+use bevy_gradmesh::{Dash2d, GradMeshPlugin, SdfHatch, SdfMaterial2d, SdfUnits, ShapeDetail};
 use proptest::prelude::*;
 
 // ============================================================================
@@ -1086,4 +1086,166 @@ fn adversarial_invalid_inputs_return_explicit_errors() {
         offset_polygons(&[rect(0.0, 0.0, 2.0, 2.0)], f32::NAN, OffsetOptions::default()),
         Err(PathOpError::NonFinite)
     );
+    assert_eq!(
+        expand_stroke(&ok_path, StrokeOptions::new(1.0).with_dash_array(Vec::<f32>::new())),
+        Err(PathOpError::InvalidDashPattern)
+    );
+    assert_eq!(
+        expand_stroke(&ok_path, StrokeOptions::new(1.0).with_dash_array([0.0, 0.0])),
+        Err(PathOpError::InvalidDashPattern)
+    );
+    assert_eq!(
+        expand_stroke(&ok_path, StrokeOptions::new(1.0).with_dash_array([-1.0, 2.0])),
+        Err(PathOpError::InvalidDashPattern)
+    );
+    assert_eq!(
+        expand_stroke(
+            &ok_path,
+            StrokeOptions::new(1.0).with_dash_array([1.0, 1.0]).with_dash_offset(f32::NAN)
+        ),
+        Err(PathOpError::InvalidDashPattern)
+    );
+}
+
+#[test]
+fn arc_to_zero_radius_degrades_to_line_and_bulge_circle_matches_area() {
+    // Zero radius degrades to straight line per SVG F.6.2.
+    let mut p = Path2d::new();
+    p.move_to(Vec2::ZERO)
+        .arc_to(Vec2::new(0.0, 5.0), 0.0, false, true, Vec2::new(4.0, 0.0));
+    let flat = p.flatten(0.05).unwrap();
+    assert_eq!(flat.len(), 1);
+    assert_eq!(flat[0].points, vec![Vec2::ZERO, Vec2::new(4.0, 0.0)]);
+
+    // Two semicircles with bulge = 1.0 form a circle of radius 5.0 (area = 25 * PI).
+    let mut circle = Path2d::new();
+    circle
+        .move_to(Vec2::new(-5.0, 0.0))
+        .arc_from_bulge(Vec2::new(5.0, 0.0), 1.0)
+        .arc_from_bulge(Vec2::new(-5.0, 0.0), 1.0)
+        .close();
+    let norm = normalize_path(&circle, FillRule::NonZero, 0.002).unwrap();
+    check_polygon_invariants(&norm).unwrap();
+    let expected = std::f64::consts::PI * 25.0;
+    assert!(
+        (total_area(&norm) - expected).abs() < 0.1,
+        "bulge circle area {} != {}",
+        total_area(&norm),
+        expected
+    );
+}
+
+#[test]
+fn sdf2d_screen_units_and_hatch_pack_uniform_flags() {
+    let mat = SdfMaterial2d::rect(Vec2::new(100.0, 60.0))
+        .with_screen_border(3.0, bevy::color::Color::WHITE)
+        .with_dash(Dash2d::by_screen_px(8.0, 4.0))
+        .with_hatch(SdfHatch::new(0.78, 12.0, 2.0, bevy::color::Color::WHITE).with_cross(true));
+    let bits = mat.uniform.flags.x.round() as u32;
+    assert_eq!(bits & 2, 2, "screen border bit should be set");
+    assert_eq!(bits & 8, 8, "screen dash bit should be set");
+    assert!(mat.uniform.flags.y >= 5.0, "screen padding should expand for border");
+    assert_eq!(mat.uniform.hatch_params.y, 12.0);
+    assert_eq!(mat.uniform.hatch_params.w, 1.0);
+    assert_eq!(Dash2d::by_screen_px(8.0, 4.0).units, SdfUnits::ScreenPx);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn prop_arc_to_and_bulge_flattening_error_bound(
+        r in 1.0_f32..8.0,
+        bulge in prop_oneof![-2.5_f32..-0.05, 0.05_f32..2.5],
+        tol in 0.005_f32..0.15,
+    ) {
+        let a = Vec2::new(-r, 0.0);
+        let b = Vec2::new(r, 0.0);
+        let mut path = Path2d::new();
+        path.move_to(a).arc_from_bulge(b, bulge);
+        let flat = path.flatten(tol).unwrap();
+        prop_assert_eq!(flat.len(), 1);
+        let pts = &flat[0].points;
+        prop_assert!(pts.len() >= 2);
+        prop_assert!(pts.first().unwrap().distance(a) < 1e-4);
+        prop_assert!(pts.last().unwrap().distance(b) < 1e-4);
+
+        // Analytical circle center and radius from chord `2r` and `bulge = tan(sweep / 4)`.
+        let chord = 2.0 * f64::from(r);
+        let bg = f64::from(bulge);
+        let radius = chord * (1.0 + bg * bg) / (4.0 * bg.abs());
+        let signed_h = (chord * 0.5) * (1.0 - bg * bg) / (2.0 * bg);
+        let center = Vec2::new(0.0, signed_h as f32);
+
+        // Every flattened vertex must lie on the circle, and every chord midpoint within `tol`.
+        for w in pts.windows(2) {
+            let d0 = f64::from(w[0].distance(center));
+            prop_assert!((d0 - radius).abs() < 1e-3 * radius.max(1.0));
+            let mid = (w[0] + w[1]) * 0.5;
+            let sagitta = (radius - f64::from(mid.distance(center))).abs();
+            prop_assert!(
+                sagitta <= f64::from(tol) + 1e-3,
+                "arc sagitta {sagitta} > tol {tol} (r={r}, bulge={bulge})"
+            );
+        }
+    }
+
+    #[test]
+    fn prop_dashed_expand_stroke_invariants(
+        pts in arb_open_polyline(),
+        closed in any::<bool>(),
+        width in 0.2_f32..1.0,
+        dash in 0.4_f32..1.8,
+        gap in 0.3_f32..1.5,
+        offset in -2.0_f32..2.0,
+    ) {
+        prop_assume!(pts.windows(2).any(|w| w[0].distance(w[1]) > 0.2));
+        let path = Path2d::from_points(&pts, closed);
+        let opts = StrokeOptions::new(width)
+            .with_caps(LineCap::Round)
+            .with_join(LineJoin::Round)
+            .with_tolerance(0.03)
+            .with_dash_array([dash, gap])
+            .with_dash_offset(offset);
+        let dashed = expand_stroke(&path, opts).unwrap();
+        if let Err(e) = check_polygon_invariants(&dashed) {
+            return Err(TestCaseError::fail(format!("dashed stroke invariant failed: {e}")));
+        }
+    }
+
+    #[test]
+    fn prop_stroke_to_mesh_attributes_and_winding(
+        pts in arb_open_polyline(),
+        closed in any::<bool>(),
+        width in 0.2_f32..1.5,
+        cap_idx in 0_usize..3,
+        join_idx in 0_usize..3,
+        dashed in any::<bool>(),
+    ) {
+        prop_assume!(pts.windows(2).any(|w| w[0].distance(w[1]) > 0.1));
+        let path = Path2d::from_points(&pts, closed);
+        let cap = match cap_idx {
+            0 => LineCap::Butt,
+            1 => LineCap::Round,
+            _ => LineCap::Square,
+        };
+        let join = match join_idx {
+            0 => LineJoin::Bevel,
+            1 => LineJoin::Miter(4.0),
+            _ => LineJoin::Round,
+        };
+        let mut opts = StrokeOptions::new(width)
+            .with_caps(cap)
+            .with_join(join)
+            .with_tolerance(0.05);
+        if dashed {
+            opts = opts.with_dash_array([0.8, 0.5]);
+        }
+        let mesh = stroke_to_mesh(&path, &opts).unwrap();
+        if let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            if !pos.is_empty() {
+                verify_mesh_attributes(&mesh).map_err(TestCaseError::fail)?;
+            }
+        }
+    }
 }

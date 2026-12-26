@@ -5,6 +5,7 @@ pub mod batch;
 pub mod culling;
 pub mod deformation;
 pub mod immediate;
+pub mod instanced_2d;
 #[cfg(feature = "pbr")]
 pub mod instanced_render;
 pub mod lod;

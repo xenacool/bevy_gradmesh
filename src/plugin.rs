@@ -370,6 +370,7 @@ fn build_common(app: &mut bevy::app::App) {
     {
         app.add_plugins(crate::material2d::GradMesh2dPlugin);
         app.add_plugins(crate::sdf2d::SdfMaterial2dPlugin);
+        app.add_plugins(crate::render::instanced_2d::InstancedSdf2dPlugin);
     }
 }
 
