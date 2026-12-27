@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 description = "Procedural shapes, mesh generation and gradient materials for Bevy"
 repository = "https://github.com/xenacool/bevy_gradmesh"
 readme = "README.md"
-exclude = ["screenshots/", "reference/", "target/", "Cargo.lock", "Makefile", "book/"]
+exclude = ["screenshots/", "reference/", "target/", "Cargo.lock", "Makefile", "book/", "scripts/"]
 
 [profile.release]
 opt-level = "z"
@@ -43,10 +43,15 @@ i_overlay = { version = "9", optional = true }
 # support, none of which the library requires. Bevy's default features cover all of them.
 [dev-dependencies]
 bevy = { version = "0.20", features = ["tonemapping_luts", "png"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 gif = "0.14.2"
 naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
 proptest = "1.12"
 wesl = "0.6"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 # Examples marked `required-features = ["pbr"]` draw lit 3D shapes with `GradMeshMaterial` or the
 # instanced PBR pipeline, so Cargo skips them when `pbr` is off. The rest build with
