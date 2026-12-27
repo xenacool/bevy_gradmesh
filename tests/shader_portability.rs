@@ -771,19 +771,28 @@ fn assert_wgsl_uniformity(path: &str, module: &naga::Module) {
     );
 }
 
+const EMBEDDED_SHADER_CASES: &[(&str, &str, &[&str])] = &[
+    ("gradmesh", "src/shader/gradmesh.wesl", &["VERTEX_COLORS", "VERTEX_UVS_A"]),
+    ("gradmesh2d", "src/shader/gradmesh2d.wesl", &["VERTEX_COLORS"]),
+    ("sdf2d", "src/shader/sdf2d.wesl", &[]),
+    ("instanced_sdf2d", "src/shader/instanced_sdf2d.wesl", &[]),
+    (
+        "instanced_sdf2d_tonemap_srgb",
+        "src/shader/instanced_sdf2d.wesl",
+        &["TONEMAP_IN_SHADER", "SRGB_OUTPUT"],
+    ),
+    (
+        "instanced_sdf2d_oklab",
+        "src/shader/instanced_sdf2d.wesl",
+        &["OKLAB_OUTPUT"],
+    ),
+    ("instanced", "src/shader/instanced.wesl", &["VERTEX_UVS_A"]),
+    ("standalone", "src/shader/standalone.wesl", &[]),
+];
+
 #[test]
 fn all_embedded_shaders_compile_to_mali_safe_glsl_es300() {
-    let cases: &[(&str, &[&str])] = &[
-        ("src/shader/gradmesh.wesl", &["VERTEX_COLORS", "VERTEX_UVS_A"]),
-        ("src/shader/gradmesh2d.wesl", &["VERTEX_COLORS"]),
-        ("src/shader/sdf2d.wesl", &[]),
-        ("src/shader/instanced_sdf2d.wesl", &[]),
-        ("src/shader/instanced_sdf2d.wesl", &["TONEMAP_IN_SHADER", "SRGB_OUTPUT"]),
-        ("src/shader/instanced.wesl", &["VERTEX_UVS_A"]),
-        ("src/shader/standalone.wesl", &[]),
-    ];
-
-    for &(path, features) in cases {
+    for &(_label, path, features) in EMBEDDED_SHADER_CASES {
         let wgsl = compile_wesl_to_wgsl(path, features);
         let module = naga::front::wgsl::parse_str(&wgsl)
             .unwrap_or_else(|e| panic!("naga WGSL parse failed for {path}:\n{}", e.emit_to_string(&wgsl)));
@@ -792,6 +801,24 @@ fn all_embedded_shaders_compile_to_mali_safe_glsl_es300() {
         for (ep_name, glsl_src) in glsl_entries {
             assert_mali_glsl_es_portable(path, &ep_name, &glsl_src);
         }
+    }
+}
+
+/// Dumps expanded WGSL for all embedded shaders so external validators (such as
+/// Chromium Dawn/Tint via `make verify-wgsl`) can validate the exact WGSL output.
+#[test]
+#[ignore = "invoked by `make verify-wgsl` with GRADMESH_WGSL_DUMP_DIR set"]
+fn dump_expanded_wgsl_for_dawn() {
+    let out_dir = std::env::var("GRADMESH_WGSL_DUMP_DIR")
+        .expect("GRADMESH_WGSL_DUMP_DIR must be set when running dump_expanded_wgsl_for_dawn");
+    let out_path = Path::new(&out_dir);
+    fs::create_dir_all(out_path)
+        .unwrap_or_else(|e| panic!("failed to create {}: {e}", out_path.display()));
+    for &(label, path, features) in EMBEDDED_SHADER_CASES {
+        let wgsl = compile_wesl_to_wgsl(path, features);
+        let file_path = out_path.join(format!("{label}.wgsl"));
+        fs::write(&file_path, wgsl)
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", file_path.display()));
     }
 }
 

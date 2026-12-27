@@ -31,7 +31,7 @@ pbr_example_appearance = 1
 pbr_example_deformation = 1
 pbr_example_retained = 1
 
-.PHONY: $(EXAMPLES) all-examples book screenshots clean
+.PHONY: $(EXAMPLES) all-examples book screenshots clean verify-wgsl verify-web
 
 all-examples:
 	cargo build --examples
@@ -183,6 +183,26 @@ screenshots:
 
 clean:
 	cargo clean
+
+# Validate all embedded .wesl shaders through Chromium Dawn/Tint WebGPU createShaderModule.
+verify-wgsl:
+	@set -eu; tmpdir=$$(mktemp -d "$${TMPDIR:-/tmp}/gradmesh-verify.XXXXXX"); \
+	trap 'case "$$tmpdir" in */gradmesh-verify.*) rm -rf -- "$$tmpdir";; esac' EXIT; \
+	GRADMESH_WGSL_DUMP_DIR="$$tmpdir" cargo test --test shader_portability dump_expanded_wgsl_for_dawn -- --ignored --nocapture && \
+	node scripts/verify_web.mjs wgsl "$$tmpdir"
+
+# Build the combined web_smoke example to wasm32 and verify both WebGPU and WebGL2 in headless Chrome.
+verify-web:
+	@set -eu; tmpdir=$$(mktemp -d "$${TMPDIR:-/tmp}/gradmesh-verify.XXXXXX"); \
+	trap 'case "$$tmpdir" in */gradmesh-verify.*) rm -rf -- "$$tmpdir";; esac' EXIT; \
+	echo "=== Building web_smoke (WebGPU) ==="; \
+	cargo build --target wasm32-unknown-unknown --example web_smoke --features bevy/webgpu && \
+	wasm-bindgen --no-typescript --target web --out-dir "$$tmpdir/webgpu" --out-name web_smoke "$${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/examples/web_smoke.wasm" && \
+	node scripts/verify_web.mjs smoke "$$tmpdir/webgpu" webgpu && \
+	echo "=== Building web_smoke (WebGL2) ==="; \
+	cargo build --target wasm32-unknown-unknown --example web_smoke && \
+	wasm-bindgen --no-typescript --target web --out-dir "$$tmpdir/webgl2" --out-name web_smoke "$${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/examples/web_smoke.wasm" && \
+	node scripts/verify_web.mjs smoke "$$tmpdir/webgl2" webgl2
 
 # Release target: sanity-checks all screenshots and packages them into a zip for GitHub Releases.
 # Use this locally before uploading, and in CI to gate releases.
