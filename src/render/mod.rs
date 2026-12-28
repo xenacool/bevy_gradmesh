@@ -13,3 +13,6 @@ pub mod lod;
 pub mod material_interning;
 pub(crate) mod render_pipeline;
 pub mod retained;
+
+#[cfg(test)]
+mod phase_tests;

@@ -1,11 +1,11 @@
-EXAMPLES = hello_sphere shapes architecture styles style_lerp ramps_and_relief mix_spaces curves animated_curves_3d pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sdf_lerp sdf_csg sweep terrain road spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d path_booleans path_stroke_offset sdf_2d_patterns instanced_2d
+EXAMPLES = hello_sphere shapes architecture styles style_lerp ramps_and_relief mix_spaces curves animated_curves_3d pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sdf_lerp sdf_csg sweep terrain road spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced instanced_mesh_swap appearance lerp lerp_2d path_booleans path_stroke_offset sdf_2d_patterns instanced_2d instanced_2d_dynamic
 
 # Examples that change over time are recorded as animated GIF; the rest are still PNGs.
 STILLS = hello_sphere shapes architecture styles mix_spaces curves pbr_effects arbitrary_shapes composed_shapes sdf_dash_gallery sweep terrain road path_stroke_offset sdf_2d_patterns instanced_2d
 # Animations are downscaled and palette-optimized to keep each file compact and sharp.
 ANIMATION_WIDTH = 480
 ANIMATION_FPS = 20
-ANIMATIONS = style_lerp ramps_and_relief animated_curves_3d sdf_lerp sdf_csg spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced appearance lerp lerp_2d path_booleans
+ANIMATIONS = style_lerp ramps_and_relief animated_curves_3d sdf_lerp sdf_csg spline_relax_and_twist lod_and_culling character_creator immediate polyline deformation retained gradient_2d sdf_2d standalone instanced instanced_mesh_swap appearance lerp lerp_2d path_booleans instanced_2d_dynamic
 
 # Examples that require the pbr feature (required-features in Cargo.toml).
 # The capture macros add --features pbr for these so screenshot capture doesn't fail.
@@ -20,6 +20,7 @@ pbr_example_spline_relax_and_twist = 1
 pbr_example_character_creator = 1
 pbr_example_immediate = 1
 pbr_example_instanced = 1
+pbr_example_instanced_mesh_swap = 1
 pbr_example_pbr_effects = 1
 pbr_example_shapes = 1
 pbr_example_styles = 1

@@ -76,7 +76,7 @@ bevy_gradmesh = { version = "0.4", default-features = false }
 
 These examples run without default features (`cargo run --example <name> --no-default-features`): `mix_spaces`,
 `curves`, `polyline`, `arbitrary_shapes`, `gradient_2d`, `sdf_2d`, `sdf_dash_gallery`, `sdf_lerp`,
-`lerp_2d` and `standalone`. `path_booleans` and `path_stroke_offset` need `path-ops` (no `pbr` required). The others need `pbr`, which Cargo enables by default.
+`lerp_2d`, `standalone`, `instanced_2d` and `instanced_2d_dynamic`. `path_booleans` and `path_stroke_offset` need `path-ops` (no `pbr` required). The others need `pbr`, which Cargo enables by default.
 
 ## Detail Levels
 
