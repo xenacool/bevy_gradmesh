@@ -55,7 +55,8 @@ endef
 # Arguments: example name. Still screenshot saved to screenshots/screenshot_<name>.png.
 define capture_screenshot
 	@echo "=== Capturing $(1) screenshot ==="
-	$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 120 cargo run --example $(1) $(call pbr_flag,$(1)) 2>&1 || true
+	cargo build --example $(1) $(call pbr_flag,$(1))
+	$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 120 "$${CARGO_TARGET_DIR:-target}/debug/examples/$(1)" 2>&1 || true
 	@if [ -f screenshot_$(1).png ]; then \
 		if command -v ffmpeg >/dev/null 2>&1; then \
 			ffmpeg -y -v error -i screenshot_$(1).png -vf "scale='min(1280,iw)':-1:flags=lanczos" screenshots/screenshot_$(1).png && rm -f screenshot_$(1).png; \
@@ -76,17 +77,18 @@ endef
 define capture_animation
 	@echo "=== Capturing $(1) animation ==="
 	@mkdir -p frames
-	@rm -f frames/screenshot_$(1)_frame_*.png
-	$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 600 cargo run --example $(1) $(call pbr_flag,$(1)) 2>&1 || true
-	@if ls frames/screenshot_$(1)_frame_*.png 1>/dev/null 2>&1; then \
+	@rm -f frames/screenshot_$(1)_frame_*.ppm
+	cargo build --example $(1) $(call pbr_flag,$(1))
+	$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 600 "$${CARGO_TARGET_DIR:-target}/debug/examples/$(1)" 2>&1 || true
+	@if ls frames/screenshot_$(1)_frame_*.ppm 1>/dev/null 2>&1; then \
 		echo "Encoding frames to GIF..."; \
-		ffmpeg -y -v error -framerate 30 -i frames/screenshot_$(1)_frame_%04d.png \
+		ffmpeg -y -v error -framerate 30 -i frames/screenshot_$(1)_frame_%04d.ppm \
 			-vf "fps=$(ANIMATION_FPS),scale=$(ANIMATION_WIDTH):-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
 			-loop 0 \
 			screenshots/screenshot_$(1).gif && \
 		echo "Saved screenshots/screenshot_$(1).gif" || \
 		echo "Warning: ffmpeg GIF encoding failed for $(1)"; \
-		rm -f frames/screenshot_$(1)_frame_*.png; \
+		rm -f frames/screenshot_$(1)_frame_*.ppm; \
 	else \
 		echo "Warning: no frames found for $(1)"; \
 	fi
@@ -101,85 +103,58 @@ $(addprefix screenshot-,$(ANIMATIONS)): screenshot-%:
 	@mkdir -p screenshots
 	$(call capture_animation,$*)
 
+# Builds all examples once, executes the compiled binaries directly without 36 cargo
+# invocations, and overlaps ffmpeg PNG/GIF encoding in background jobs while the next
+# example renders.
 screenshots:
-	@echo "=== Building all examples ==="
-	cargo build --examples
-	@mkdir -p screenshots
-	@echo ""
-	$(call capture_screenshot,hello_sphere)
-	@echo ""
-	$(call capture_screenshot,shapes)
-	@echo ""
-	$(call capture_screenshot,architecture)
-	@echo ""
-	$(call capture_screenshot,styles)
-	@echo ""
-	$(call capture_screenshot,mix_spaces)
-	@echo ""
-	$(call capture_screenshot,curves)
-	@echo ""
-	$(call capture_screenshot,pbr_effects)
-	@echo ""
-	$(call capture_screenshot,arbitrary_shapes)
-	@echo ""
-	$(call capture_screenshot,composed_shapes)
-	@echo ""
-	$(call capture_screenshot,sdf_dash_gallery)
-	@echo ""
-	$(call capture_screenshot,sweep)
-	@echo ""
-	$(call capture_screenshot,terrain)
-	@echo ""
-	$(call capture_screenshot,road)
-	@echo ""
-	$(call capture_animation,style_lerp)
-	@echo ""
-	$(call capture_animation,ramps_and_relief)
-	@echo ""
-	$(call capture_animation,animated_curves_3d)
-	@echo ""
-	$(call capture_animation,sdf_lerp)
-	@echo ""
-	$(call capture_animation,sdf_csg)
-	@echo ""
-	$(call capture_animation,spline_relax_and_twist)
-	@echo ""
-	$(call capture_animation,lod_and_culling)
-	@echo ""
-	$(call capture_animation,character_creator)
-	@echo ""
-	$(call capture_animation,immediate)
-	@echo ""
-	$(call capture_animation,polyline)
-	@echo ""
-	$(call capture_animation,deformation)
-	@echo ""
-	$(call capture_animation,retained)
-	@echo ""
-	$(call capture_animation,gradient_2d)
-	@echo ""
-	$(call capture_animation,sdf_2d)
-	@echo ""
-	$(call capture_animation,standalone)
-	@echo ""
-	$(call capture_animation,instanced)
-	@echo ""
-	$(call capture_animation,appearance)
-	@echo ""
-	$(call capture_animation,lerp)
-	@echo ""
-	$(call capture_animation,lerp_2d)
-	@echo ""
-	$(call capture_animation,path_booleans)
-	@echo ""
-	$(call capture_screenshot,path_stroke_offset)
-	@echo ""
-	$(call capture_screenshot,sdf_2d_patterns)
-	@echo ""
-	$(call capture_screenshot,instanced_2d)
-	@echo ""
-	@echo "=== Screenshots saved to screenshots/ ==="
-	@ls -la screenshots/
+	@set -eu; \
+	echo "=== Building all examples ==="; \
+	cargo build --examples; \
+	mkdir -p screenshots frames; \
+	bin_dir="$${CARGO_TARGET_DIR:-target}/debug/examples"; \
+	pids=""; \
+	for name in $(STILLS); do \
+		echo "=== Capturing $$name screenshot ==="; \
+		$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 120 "$$bin_dir/$$name" 2>&1 || true; \
+		if [ -f "screenshot_$$name.png" ]; then \
+			( \
+				if command -v ffmpeg >/dev/null 2>&1; then \
+					ffmpeg -y -v error -i "screenshot_$$name.png" -vf "scale='min(1280,iw)':-1:flags=lanczos" "screenshots/screenshot_$$name.png" && rm -f "screenshot_$$name.png"; \
+				elif command -v pngcrush >/dev/null 2>&1; then \
+					pngcrush -rem all -reduce "screenshot_$$name.png" "screenshots/screenshot_$$name.png" && rm -f "screenshot_$$name.png"; \
+				else \
+					mv "screenshot_$$name.png" screenshots/; \
+				fi \
+			) & \
+			pids="$$pids $$!"; \
+		else \
+			echo "Warning: no screenshot produced for $$name"; \
+		fi; \
+	done; \
+	for pid in $$pids; do wait "$$pid" || true; done; \
+	prev_gif_pid=""; \
+	for name in $(ANIMATIONS); do \
+		echo "=== Capturing $$name animation ==="; \
+		rm -f "frames/screenshot_$${name}_frame_"*.ppm; \
+		$(XVFB_RUN) env DSD_SCREENSHOT=1 timeout 600 "$$bin_dir/$$name" 2>&1 || true; \
+		if [ -n "$$prev_gif_pid" ]; then wait "$$prev_gif_pid" || true; prev_gif_pid=""; fi; \
+		if ls "frames/screenshot_$${name}_frame_"*.ppm 1>/dev/null 2>&1; then \
+			( \
+				ffmpeg -y -v error -framerate 30 -i "frames/screenshot_$${name}_frame_%04d.ppm" \
+					-vf "fps=$(ANIMATION_FPS),scale=$(ANIMATION_WIDTH):-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+					-loop 0 "screenshots/screenshot_$$name.gif" && \
+				echo "Saved screenshots/screenshot_$$name.gif" || \
+				echo "Warning: ffmpeg GIF encoding failed for $$name"; \
+				rm -f "frames/screenshot_$${name}_frame_"*.ppm \
+			) & \
+			prev_gif_pid="$$!"; \
+		else \
+			echo "Warning: no frames found for $$name"; \
+		fi; \
+	done; \
+	if [ -n "$$prev_gif_pid" ]; then wait "$$prev_gif_pid" || true; fi; \
+	echo "=== Screenshots saved to screenshots/ ==="; \
+	ls -la screenshots/
 
 clean:
 	cargo clean

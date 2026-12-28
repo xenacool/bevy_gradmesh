@@ -2,7 +2,7 @@
 
 ## Frustum Culling
 
-BevyGradmesh automatically culls instances outside the camera's view frustum. Each batch stores a mesh AABB, and per-instance transforms are tested against 6 frustum planes extracted from the view-projection matrix.
+BevyGradmesh automatically culls instances outside the camera's view frustum. Each batch stores a local mesh AABB (`MeshAabb::get_aabb`), and per-instance transforms are tested directly against Bevy's `Frustum::intersects_obb` extracted from the view-projection matrix without per-frame allocations.
 
 ```rust
 # use bevy::prelude::*;

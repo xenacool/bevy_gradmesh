@@ -1,5 +1,5 @@
 use super::triangulate::*;
-use super::{MeshData, WHITE};
+use super::{MeshBuilder, WHITE};
 use bevy::color::ColorToComponents;
 use bevy::math::{Quat, Vec2, Vec3};
 use bevy::render::mesh::Mesh;
@@ -97,7 +97,7 @@ impl PreparedOpening {
 /// Turns the user's openings into path-distance coordinates and drops the ones
 /// that cannot be cut (too small, or overlapping an earlier opening).
 fn prepare_openings(
-    openings: &[crate::shape::SweepOpening],
+    openings: &[super::SweepOpening],
     total: f32,
     closed: bool,
 ) -> Vec<PreparedOpening> {
@@ -230,7 +230,7 @@ impl SweepRings {
 
     /// Vertex of ring `i` on profile edge `e` at height `y`, reusing the
     /// ring's own vertex when `y` is an end of the edge.
-    fn cut_vertex(&self, data: &mut MeshData, i: usize, e: usize, y: f32) -> u32 {
+    fn cut_vertex(&self, data: &mut MeshBuilder, i: usize, e: usize, y: f32) -> u32 {
         let np = self.pts.len();
         let e1 = (e + 1) % np;
         let (a, b) = (self.pts[e], self.pts[e1]);
@@ -277,7 +277,7 @@ impl SweepRings {
 }
 
 /// Triangle fan over a convex polygon, skipping zero-area triangles.
-fn fan(data: &mut MeshData, poly: &[u32]) {
+fn fan(data: &mut MeshBuilder, poly: &[u32]) {
     for k in 1..poly.len().saturating_sub(1) {
         let (a, b, c) = (poly[0], poly[k], poly[k + 1]);
         let (pa, pb, pc) = (
@@ -292,7 +292,7 @@ fn fan(data: &mut MeshData, poly: &[u32]) {
 }
 
 /// A flat quad facing `toward` (the side of the solid's free air).
-fn flat_quad(data: &mut MeshData, corners: [Vec3; 4], toward: Vec3, color: [f32; 4]) {
+fn flat_quad(data: &mut MeshBuilder, corners: [Vec3; 4], toward: Vec3, color: [f32; 4]) {
     let mut n = (corners[2] - corners[0]).cross(corners[3] - corners[1]);
     if n.length_squared() < 1e-14 {
         return;
@@ -343,7 +343,7 @@ fn compute_sweep_frames(
     kept: &[usize],
     tans: &[Vec3],
     ratio: &[f32],
-    given: Option<&[crate::shape::SweepFrame]>,
+    given: Option<&[super::SweepFrame]>,
     up_hint_raw: Vec3,
     closed: bool,
 ) -> (Vec<(Vec3, Vec3)>, Vec<Vec2>) {
@@ -417,7 +417,7 @@ fn compute_sweep_frames(
 }
 
 /// Emits the per-ring side-wall vertices into `data`, splitting sharp profile corners.
-fn emit_ring_vertices(rings: &mut SweepRings, data: &mut MeshData) {
+fn emit_ring_vertices(rings: &mut SweepRings, data: &mut MeshBuilder) {
     let m = rings.pos.len();
     let np = rings.pts.len();
     for i in 0..m {
@@ -454,7 +454,7 @@ fn emit_sweep_strips(
     ymin: f32,
     ymax: f32,
     closed: bool,
-    data: &mut MeshData,
+    data: &mut MeshBuilder,
 ) {
     let m = rings.pos.len();
     let np = rings.pts.len();
@@ -470,7 +470,7 @@ fn emit_sweep_strips(
             let horizontal = (pb.y - pa.y).abs() < 1e-6;
             let (ylo, yhi) = (pa.y.min(pb.y), pa.y.max(pb.y));
             let upward = pb.y > pa.y;
-            let region = |data: &mut MeshData, p_i: f32, q_i: f32, p_j: f32, q_j: f32| {
+            let region = |data: &mut MeshBuilder, p_i: f32, q_i: f32, p_j: f32, q_j: f32| {
                 if q_i - p_i < SWEEP_TOL && q_j - p_j < SWEEP_TOL {
                     return;
                 }
@@ -590,7 +590,7 @@ fn emit_opening_jambs(
     eps_s: f32,
     ymin: f32,
     ymax: f32,
-    data: &mut MeshData,
+    data: &mut MeshBuilder,
 ) {
     let m = rings.pos.len();
     for op in prepared {
@@ -623,7 +623,7 @@ fn emit_opening_jambs(
 }
 
 /// Emits flat start/end caps over `ring.pts` for open sweeps.
-fn emit_sweep_caps(rings: &SweepRings, ring: &Ring, data: &mut MeshData) {
+fn emit_sweep_caps(rings: &SweepRings, ring: &Ring, data: &mut MeshBuilder) {
     let m = rings.pos.len();
     let np = ring.len();
     let tris = ear_clip(&ring.pts);
@@ -660,10 +660,10 @@ fn emit_sweep_caps(rings: &SweepRings, ring: &Ring, data: &mut MeshData) {
 pub(crate) fn sweep_mesh(
     profile: &[Vec2],
     path: &[Vec3],
-    given: Option<&[crate::shape::SweepFrame]>,
-    o: &crate::shape::SweepOptions,
+    given: Option<&[super::SweepFrame]>,
+    o: &super::SweepOptions,
 ) -> Mesh {
-    let empty = || MeshData::default().into_mesh(false);
+    let empty = || MeshBuilder::default().into_mesh(false);
     let Some(ring) = Ring::new(profile, None, true) else {
         bevy::log::warn!("sweep: the profile needs at least three distinct points; building an empty mesh");
         return empty();
@@ -802,7 +802,7 @@ pub(crate) fn sweep_mesh(
         );
     }
 
-    let mut data = MeshData::default();
+    let mut data = MeshBuilder::default();
     emit_ring_vertices(&mut rings, &mut data);
     emit_sweep_strips(&rings, &prepared, &dist, total, ymin, ymax, closed, &mut data);
     emit_opening_jambs(&rings, &prepared, &dist, total * 1e-4, ymin, ymax, &mut data);

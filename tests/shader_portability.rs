@@ -21,6 +21,20 @@ fn make_bevy_resolver(shader_name: &str, source: &str) -> VirtualResolver<'stati
         source.to_owned().into(),
     );
 
+    for (module, file) in [
+        ("bevy_gradmesh::shader::color", "src/shader/color.wesl"),
+        ("bevy_gradmesh::shader::dash", "src/shader/dash.wesl"),
+        ("bevy_gradmesh::shader::blend", "src/shader/blend.wesl"),
+        (
+            "bevy_gradmesh::shader::sdf_common",
+            "src/shader/sdf_common.wesl",
+        ),
+    ] {
+        let lib_src =
+            fs::read_to_string(file).unwrap_or_else(|e| panic!("failed to read {file}: {e}"));
+        resolver.add_module(module.parse().unwrap(), lib_src.into());
+    }
+
     resolver.add_module(
         "bevy_render::view".parse().unwrap(),
         r"

@@ -1,51 +1,20 @@
 use super::mesh_2d::build_mesh;
 use super::*;
-use bevy::math::{Vec2, Vec3};
+use bevy::shape::{Capsule3d, Cylinder, Sphere};
+use bevy::math::{Quat, Vec2, Vec3};
+use bevy::mesh::{MeshBuilder, Meshable};
 use bevy::render::mesh::Mesh;
 use std::f32::consts::PI;
 
 // --- Mesh builders ---
 
 pub(super) fn build_sphere(radius: f32, detail: ShapeDetail) -> Mesh {
-    let segments = detail.segments() as usize;
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-
-    for lat in 0..=segments {
-        let theta = lat as f32 * PI / segments as f32;
-        let sin_theta = theta.sin();
-        let cos_theta = theta.cos();
-
-        for lon in 0..=segments {
-            let phi = lon as f32 * 2.0 * PI / segments as f32;
-            let sin_phi = phi.sin();
-            let cos_phi = phi.cos();
-
-            let nx = cos_phi * sin_theta;
-            let ny = cos_theta;
-            let nz = sin_phi * sin_theta;
-
-            vertices.push(Vec3::new(nx, ny, nz) * radius);
-            normals.push(Vec3::new(nx, ny, nz));
-            uvs.push(Vec2::new(
-                lon as f32 / segments as f32,
-                lat as f32 / segments as f32,
-            ));
-        }
-    }
-
-    for lat in 0..segments {
-        for lon in 0..segments {
-            let first = lat * (segments + 1) + lon;
-            let second = first + segments + 1;
-            indices.extend_from_slice(&[first as u32, (first + 1) as u32, second as u32]);
-            indices.extend_from_slice(&[second as u32, (first + 1) as u32, (second + 1) as u32]);
-        }
-    }
-
-    build_mesh(vertices, normals, uvs, indices)
+    let segments = detail.segments();
+    // Bevy's UV sphere puts poles on the Z axis; rotate to Y-up to match all other primitives.
+    Sphere::new(radius)
+        .mesh()
+        .uv(segments, segments)
+        .rotated_by(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
 }
 
 pub(super) fn build_ellipsoid(size: Vec3, detail: ShapeDetail) -> Mesh {
@@ -124,7 +93,7 @@ pub(super) fn build_cuboid(size: Vec3, roundness: f32, detail: ShapeDetail) -> M
 pub(super) fn build_simple_box(size: Vec3) -> Mesh {
     let (hx, hy, hz) = (size.x / 2.0, size.y / 2.0, size.z / 2.0);
 
-    // 24 vertices (one per face corner, no sharing for correct normals)
+    // 24 vertices (one per face corner, no sharing for correct normals and upright UVs)
     let vertices: [Vec3; 24] = [
         // Front face
         Vec3::new(-hx, -hy, hz),
@@ -167,10 +136,10 @@ pub(super) fn build_simple_box(size: Vec3) -> Mesh {
         Vec3::new(-1.0, 0.0, 0.0), // Left
     ];
 
-    let mut all_normals = Vec::new();
-    for face in 0..6 {
+    let mut all_normals = Vec::with_capacity(24);
+    for normal in normals {
         for _ in 0..4 {
-            all_normals.push(normals[face]);
+            all_normals.push(normal);
         }
     }
 
@@ -181,15 +150,13 @@ pub(super) fn build_simple_box(size: Vec3) -> Mesh {
         _ => Vec2::new(0.0, 1.0),
     });
 
-    // All triangles use CCW winding when viewed from outside the box.
-    // Bottom, Right, and Left faces need reversed winding for outward normals.
     let indices: [u32; 36] = [
         0, 1, 2, 2, 3, 0, // Front (+Z)
         4, 5, 6, 6, 7, 4, // Back (-Z)
         8, 9, 10, 10, 11, 8, // Top (+Y)
-        12, 14, 13, 14, 12, 15, // Bottom (-Y) - reversed winding
-        16, 18, 17, 18, 16, 19, // Right (+X) - reversed winding
-        20, 22, 21, 22, 20, 23, // Left (-X) - reversed winding
+        12, 14, 13, 14, 12, 15, // Bottom (-Y)
+        16, 18, 17, 18, 16, 19, // Right (+X)
+        20, 22, 21, 22, 20, 23, // Left (-X)
     ];
 
     build_mesh(
@@ -544,96 +511,15 @@ pub(super) fn rounded_box_round_point(cube_point: &Vec3, radii: &Vec3, face_norm
 }
 
 pub(super) fn build_cylinder(spec: PolyPrismSpec) -> Mesh {
-    let (radius, height, detail) = (spec.radius, spec.height, spec.detail);
-    let segments = detail.segments() as usize;
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-
-    let half_h = height / 2.0;
-
-    // Side vertices
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        let cos_a = angle.cos();
-        let sin_a = angle.sin();
-
-        // Top ring
-        vertices.push(Vec3::new(cos_a * radius, half_h, sin_a * radius));
-        normals.push(Vec3::new(cos_a, 0.0, sin_a));
-        uvs.push(Vec2::new(i as f32 / segments as f32, 1.0));
-
-        // Bottom ring
-        vertices.push(Vec3::new(cos_a * radius, -half_h, sin_a * radius));
-        normals.push(Vec3::new(cos_a, 0.0, sin_a));
-        uvs.push(Vec2::new(i as f32 / segments as f32, 0.0));
-    }
-
-    let _side_base = 0;
-    // Side indices
-    for i in 0..segments {
-        let a = i * 2;
-        let b = a + 1;
-        let c = a + 2;
-        let d = a + 3;
-        indices.extend_from_slice(&[a as u32, c as u32, b as u32, b as u32, c as u32, d as u32]);
-    }
-
-    // Top cap
-    let top_center = vertices.len() as u32;
-    vertices.push(Vec3::new(0.0, half_h, 0.0));
-    normals.push(Vec3::new(0.0, 1.0, 0.0));
-    uvs.push(Vec2::new(0.5, 0.5));
-
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        vertices.push(Vec3::new(
-            angle.cos() * radius,
-            half_h,
-            angle.sin() * radius,
-        ));
-        normals.push(Vec3::new(0.0, 1.0, 0.0));
-        uvs.push(Vec2::new(0.5 + angle.cos() * 0.5, 0.5 + angle.sin() * 0.5));
-    }
-
-    for i in 0..segments {
-        indices.extend_from_slice(&[
-            top_center,
-            top_center + 2 + i as u32,
-            top_center + 1 + i as u32,
-        ]);
-    }
-
-    // Bottom cap
-    let bottom_center = vertices.len() as u32;
-    vertices.push(Vec3::new(0.0, -half_h, 0.0));
-    normals.push(Vec3::new(0.0, -1.0, 0.0));
-    uvs.push(Vec2::new(0.5, 0.5));
-
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        vertices.push(Vec3::new(
-            angle.cos() * radius,
-            -half_h,
-            angle.sin() * radius,
-        ));
-        normals.push(Vec3::new(0.0, -1.0, 0.0));
-        uvs.push(Vec2::new(0.5 + angle.cos() * 0.5, 0.5 + angle.sin() * 0.5));
-    }
-
-    for i in 0..segments {
-        indices.extend_from_slice(&[
-            bottom_center,
-            bottom_center + 1 + i as u32,
-            bottom_center + 2 + i as u32,
-        ]);
-    }
-
-    build_mesh(vertices, normals, uvs, indices)
+    Cylinder::new(spec.radius, spec.height)
+        .mesh()
+        .resolution(spec.detail.segments())
+        .build()
 }
 
 pub(super) fn build_cone(spec: PolyPrismSpec) -> Mesh {
+    // Kept custom rather than delegating to Bevy's `Cone` because Bevy sets the
+    // apex normal to `[0, 0, 0]`, which breaks vertex shaders that normalize normals.
     let (radius, height, detail) = (spec.radius, spec.height, spec.detail);
     let segments = detail.segments() as usize;
     let mut vertices = Vec::new();
@@ -642,16 +528,9 @@ pub(super) fn build_cone(spec: PolyPrismSpec) -> Mesh {
     let mut indices: Vec<u32> = Vec::new();
 
     let half_h = height / 2.0;
-
-    // Compute the side normal: the cone side slopes inward from base to apex.
-    // The normal points outward, perpendicular to the side surface.
-    // Slope angle: from apex (0, half_h) to base edge (radius, -half_h)
-    // The side vector is (radius, -height), so the outward normal is (height, radius) normalized
-    let side_nx = height;
-    let side_ny = radius;
-    let side_len = (side_nx * side_nx + side_ny * side_ny).sqrt().max(1e-6);
-    let side_nx = side_nx / side_len;
-    let side_ny = side_ny / side_len;
+    let side_len = (height * height + radius * radius).sqrt().max(1e-6);
+    let side_nx = height / side_len;
+    let side_ny = radius / side_len;
 
     // Apex
     vertices.push(Vec3::new(0.0, half_h, 0.0));
@@ -664,14 +543,10 @@ pub(super) fn build_cone(spec: PolyPrismSpec) -> Mesh {
         let cos_a = angle.cos();
         let sin_a = angle.sin();
         vertices.push(Vec3::new(cos_a * radius, -half_h, sin_a * radius));
-
-        // Side normal: rotate the side normal around Y axis by the vertex angle
         normals.push(Vec3::new(cos_a * side_nx, side_ny, sin_a * side_nx).normalize());
-
         uvs.push(Vec2::new(i as f32 / segments as f32, 0.0));
     }
 
-    // Side triangles
     for i in 0..segments {
         indices.extend_from_slice(&[0, 2 + i as u32, 1 + i as u32]);
     }
@@ -705,130 +580,13 @@ pub(super) fn build_cone(spec: PolyPrismSpec) -> Mesh {
 }
 
 pub(super) fn build_capsule(spec: PolyPrismSpec) -> Mesh {
-    let (radius, height, detail) = (spec.radius, spec.height, spec.detail);
-    let segments = detail.segments() as usize;
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-
-    let cylinder_height = (height - radius * 2.0).max(0.0);
-    let half_cyl = cylinder_height / 2.0;
-
-    // Generate capsule by stacking: top hemisphere + cylinder + bottom hemisphere
-    // Use equal angular steps for smooth transitions
-    let lat_segments = (segments / 2).max(1); // half for each hemisphere
-
-    let ring_verts = segments + 1;
-
-    // Top hemisphere (from pole down to equator)
-    // lat=0 is the pole, lat=lat_segments is the equator at y=half_cyl
-    for lat in 0..=lat_segments {
-        let theta = lat as f32 * PI / 2.0 / lat_segments as f32;
-        let sin_theta = theta.sin();
-        let cos_theta = theta.cos();
-
-        for lon in 0..=segments {
-            let phi = lon as f32 * 2.0 * PI / segments as f32;
-            let sin_phi = phi.sin();
-            let cos_phi = phi.cos();
-
-            let nx = cos_phi * sin_theta;
-            let ny = cos_theta;
-            let nz = sin_phi * sin_theta;
-
-            let y = half_cyl + radius * ny;
-            vertices.push(Vec3::new(nx * radius, y, nz * radius));
-            normals.push(Vec3::new(nx, ny, nz));
-            uvs.push(Vec2::new(
-                lon as f32 / segments as f32,
-                1.0 - lat as f32 / (lat_segments as f32 * 2.0 + 1.0),
-            ));
-        }
-    }
-
-    // Cylinder middle section - two rings: top ring first, then bottom ring
-    let cyl_top_start = vertices.len() / ring_verts;
-    for lon in 0..=segments {
-        let phi = lon as f32 * 2.0 * PI / segments as f32;
-        let cos_phi = phi.cos();
-        let sin_phi = phi.sin();
-
-        vertices.push(Vec3::new(cos_phi * radius, half_cyl, sin_phi * radius));
-        normals.push(Vec3::new(cos_phi, 0.0, sin_phi));
-        uvs.push(Vec2::new(lon as f32 / segments as f32, 0.5));
-    }
-    for lon in 0..=segments {
-        let phi = lon as f32 * 2.0 * PI / segments as f32;
-        let cos_phi = phi.cos();
-        let sin_phi = phi.sin();
-
-        vertices.push(Vec3::new(cos_phi * radius, -half_cyl, sin_phi * radius));
-        normals.push(Vec3::new(cos_phi, 0.0, sin_phi));
-        uvs.push(Vec2::new(lon as f32 / segments as f32, 0.4));
-    }
-
-    // Bottom hemisphere (from equator down to pole)
-    // lat=0 is the equator at y=-half_cyl, lat=lat_segments is the pole
-    let bottom_start = vertices.len() / ring_verts;
-    for lat in 0..=lat_segments {
-        let theta = PI / 2.0 + lat as f32 * PI / 2.0 / lat_segments as f32;
-        let sin_theta = theta.sin();
-        let cos_theta = theta.cos();
-
-        for lon in 0..=segments {
-            let phi = lon as f32 * 2.0 * PI / segments as f32;
-            let sin_phi = phi.sin();
-            let cos_phi = phi.cos();
-
-            let nx = cos_phi * sin_theta;
-            let ny = cos_theta;
-            let nz = sin_phi * sin_theta;
-
-            let y = -half_cyl + radius * ny;
-            vertices.push(Vec3::new(nx * radius, y, nz * radius));
-            normals.push(Vec3::new(nx, ny, nz));
-            uvs.push(Vec2::new(
-                lon as f32 / segments as f32,
-                lat as f32 / (lat_segments as f32 * 2.0 + 1.0),
-            ));
-        }
-    }
-
-    // Build indices for all sections
-
-    // Top hemisphere indices
-    for lat in 0..lat_segments {
-        for lon in 0..segments {
-            let a = lat * ring_verts + lon;
-            let b = a + ring_verts;
-            indices.extend_from_slice(&[a as u32, (a + 1) as u32, b as u32]);
-            indices.extend_from_slice(&[b as u32, (a + 1) as u32, (b + 1) as u32]);
-        }
-    }
-
-    // Cylinder indices - connects top ring to bottom ring
-    let cyl_bot_start = (cyl_top_start + 1) * ring_verts;
-    for lon in 0..segments {
-        let a = cyl_top_start * ring_verts + lon;
-        let b = cyl_bot_start + lon;
-        let c = cyl_bot_start + lon + 1;
-        let d = cyl_top_start * ring_verts + lon + 1;
-        indices.extend_from_slice(&[a as u32, d as u32, b as u32]);
-        indices.extend_from_slice(&[b as u32, d as u32, c as u32]);
-    }
-
-    // Bottom hemisphere indices
-    for lat in 0..lat_segments {
-        for lon in 0..segments {
-            let a = bottom_start * ring_verts + lat * ring_verts + lon;
-            let b = a + ring_verts;
-            indices.extend_from_slice(&[a as u32, (a + 1) as u32, b as u32]);
-            indices.extend_from_slice(&[b as u32, (a + 1) as u32, (b + 1) as u32]);
-        }
-    }
-
-    build_mesh(vertices, normals, uvs, indices)
+    let segments = spec.detail.segments();
+    let cylinder_height = (spec.height - spec.radius * 2.0).max(0.0);
+    Capsule3d::new(spec.radius, cylinder_height)
+        .mesh()
+        .latitudes(segments)
+        .longitudes(segments)
+        .build()
 }
 
 pub(super) fn build_hemisphere(radius: f32, capped: bool, detail: ShapeDetail) -> Mesh {

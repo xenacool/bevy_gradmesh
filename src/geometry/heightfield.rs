@@ -1,4 +1,4 @@
-use super::{MeshData, WHITE};
+use super::{MeshBuilder, WHITE};
 use bevy::math::{Vec2, Vec3};
 use bevy::render::mesh::Mesh;
 
@@ -18,7 +18,7 @@ pub(crate) fn heightfield_check(
     size: bevy::math::UVec2,
     heights: usize,
     holes: Option<&[bool]>,
-    border: Option<&crate::shape::HeightfieldBorder>,
+    border: Option<&super::HeightfieldBorder>,
 ) -> Result<(), String> {
     let (sx, sy) = (size.x as usize, size.y as usize);
     if sx < 2 || sy < 2 || heights != sx * sy {
@@ -100,8 +100,8 @@ pub(crate) fn heightfield_bounds(
     extent: Vec2,
     heights: &[f32],
     holes: Option<&[bool]>,
-) -> (crate::shape::ShapeBounds, crate::shape::ShapeBounds) {
-    use crate::shape::ShapeBounds;
+) -> (super::ShapeBounds, super::ShapeBounds) {
+    use super::ShapeBounds;
     let (sx, sy) = (size.x as usize, size.y as usize);
     let used = heightfield_used(sx, sy, holes);
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -194,19 +194,19 @@ pub(crate) fn heightfield_mesh(
     extent: Vec2,
     heights: &[f32],
     holes: Option<&[bool]>,
-    hole_edge: crate::shape::HoleEdge,
-    border: Option<&crate::shape::HeightfieldBorder>,
+    hole_edge: super::HoleEdge,
+    border: Option<&super::HeightfieldBorder>,
     colors: Option<&[[f32; 4]]>,
 ) -> Mesh {
     if let Err(why) = heightfield_check(size, heights.len(), holes, border) {
         bevy::log::warn!("heightfield: {why}; building an empty mesh");
-        return MeshData::default().into_mesh(false);
+        return MeshBuilder::default().into_mesh(false);
     }
     let (sx, sy) = (size.x as usize, size.y as usize);
     let vertex_colors = resolve_heightfield_vertex_colors(sx, sy, colors);
     let with_colors = vertex_colors.is_some();
     if let Some(holes) = holes
-        && hole_edge != crate::shape::HoleEdge::Cells
+        && hole_edge != super::HoleEdge::Cells
     {
         return heightfield_mesh_cut(
             size,
@@ -225,7 +225,7 @@ pub(crate) fn heightfield_mesh(
     let skirt = heightfield_skirt_depth(extent);
     let used = heightfield_used(sx, sy, holes);
 
-    let mut data = MeshData::default();
+    let mut data = MeshBuilder::default();
     let mut id: Vec<Option<u32>> = vec![None; sx * sy];
     for y in 0..sy {
         for x in 0..sx {
@@ -380,7 +380,7 @@ impl CutGrid {
 
 /// Mesh under construction: vertices are created the first time a point is used.
 struct CutMesh {
-    data: MeshData,
+    data: MeshBuilder,
     ids: std::collections::HashMap<CutPoint, u32>,
     skirt_ids: std::collections::HashMap<CutPoint, u32>,
     skirt: f32,
@@ -424,14 +424,14 @@ impl CutMesh {
 }
 
 /// Land coverage of every cell centre: 1 for land, 0 for a hole. With
-/// [`HoleEdge::Smooth`](crate::shape::HoleEdge::Smooth) the mask is blurred over
+/// [`HoleEdge::Smooth`](super::HoleEdge::Smooth) the mask is blurred over
 /// the 3 x 3 cells around, then pushed back to at least 0.75 on land and at most
 /// 0.25 on a hole, so that no hole and no island of land can vanish.
 fn heightfield_cell_cover(
     sx: usize,
     sy: usize,
     holes: &[bool],
-    edge: crate::shape::HoleEdge,
+    edge: super::HoleEdge,
 ) -> Vec<f32> {
     let (cw, ch) = (sx - 1, sy - 1);
     let land = |x: usize, y: usize| if holes[x + y * cw] { 0.0 } else { 1.0 };
@@ -439,7 +439,7 @@ fn heightfield_cell_cover(
     for y in 0..ch {
         for x in 0..cw {
             let own = land(x, y);
-            if edge != crate::shape::HoleEdge::Smooth {
+            if edge != super::HoleEdge::Smooth {
                 cover.push(own);
                 continue;
             }
@@ -470,8 +470,8 @@ fn heightfield_mesh_cut(
     extent: Vec2,
     heights: &[f32],
     holes: &[bool],
-    edge: crate::shape::HoleEdge,
-    border: Option<&crate::shape::HeightfieldBorder>,
+    edge: super::HoleEdge,
+    border: Option<&super::HeightfieldBorder>,
     vertex_colors: Option<&[[f32; 4]]>,
     raw_colors: Option<&[[f32; 4]]>,
 ) -> Mesh {
@@ -554,7 +554,7 @@ fn heightfield_mesh_cut(
     }
 
     let mut mesh = CutMesh {
-        data: MeshData::default(),
+        data: MeshBuilder::default(),
         ids: std::collections::HashMap::new(),
         skirt_ids: std::collections::HashMap::new(),
         skirt: heightfield_skirt_depth(extent),

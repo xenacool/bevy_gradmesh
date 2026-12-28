@@ -1,21 +1,7 @@
-//! GPU-accelerated polyline rendering for BevyGradmesh.
+//! 3D polyline tube mesh builder for BevyGradmesh.
 //!
-//! Renders polylines as tube geometry using GPU vertex expansion.
-//! Instead of pre-computing cylinder/sphere meshes on the CPU, this module
-//! generates a compact vertex buffer (one vertex per point per angle segment)
-//! and lets the vertex shader expand each point into tube cross-section geometry.
-//!
-//! # Design
-//!
-//! 1. **PolylineConfig**: Point data, thickness, segments, and closed/open mode.
-//! 2. **build_gpu_mesh()**: Generates a mesh where each point is expanded into
-//!    a sphere-like cross-section. The vertex shader handles the actual tube
-//!    shaping, so the CPU only provides point positions and angles.
-//! 3. **PolylineCache**: Caches meshes by (thickness, segments, closed) so
-//!    repeated polylines with the same style reuse geometry.
-//!
-//! This approach avoids per-frame CPU geometry regeneration for animated
-//! polylines - only the point positions need updating via buffer writes.
+//! Generates smooth, watertight tube geometry with rotation-minimizing frames,
+//! mitered bends, optional per-point radii, and hemisphere end caps.
 
 use bevy::math::Vec3;
 use bevy::render::mesh::{Mesh, PrimitiveTopology};
@@ -206,46 +192,9 @@ impl PolylineConfig {
         mesh
     }
 
-    /// Build a mesh from the polyline configuration using CPU-side geometry.
-    ///
-    /// Returns a mesh where each segment is a capsule/cylinder connecting
-    /// two consecutive points, plus sphere joints at each vertex.
-    /// This is the fallback method for compatibility; prefer `build_gpu_mesh()`
-    /// for better performance with animated polylines.
+    /// Builds a tube mesh from the polyline configuration.
     pub fn build_mesh(&self) -> Mesh {
         self.build_gpu_mesh()
-    }
-}
-
-/// Pre-computed polyline mesh cache.
-///
-/// Caches meshes by (thickness, segments, closed) so repeated polylines
-/// with the same style don't regenerate geometry.
-#[derive(Debug, Clone)]
-pub struct PolylineCache {
-    inner: std::collections::HashMap<(u32, u32, bool), Mesh>,
-}
-
-impl PolylineCache {
-    pub fn new() -> Self {
-        Self {
-            inner: std::collections::HashMap::new(),
-        }
-    }
-
-    /// Get or build a polyline mesh for the given configuration.
-    pub fn get_or_build(&mut self, config: &PolylineConfig) -> &Mesh {
-        let key = (config.thickness.to_bits(), config.segments, config.closed);
-        if !self.inner.contains_key(&key) {
-            self.inner.insert(key, config.build_mesh());
-        }
-        self.inner.get(&key).unwrap()
-    }
-}
-
-impl Default for PolylineCache {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -520,22 +469,6 @@ mod tests {
         };
         let mesh = config.build_mesh();
         assert!(mesh.count_vertices() > 0);
-    }
-
-    #[test]
-    fn polyline_cache_reuses_mesh() {
-        let mut cache = PolylineCache::new();
-        let config = PolylineConfig {
-            points: vec![Vec3::ZERO, Vec3::X],
-            thickness: 0.1,
-            radii: None,
-            closed: false,
-            segments: 8,
-        };
-        cache.get_or_build(&config);
-        cache.get_or_build(&config);
-        // The cache should have only one entry
-        assert_eq!(cache.inner.len(), 1);
     }
 
     #[test]

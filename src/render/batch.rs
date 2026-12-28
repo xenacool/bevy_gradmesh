@@ -172,7 +172,7 @@ impl InstanceProperties {
         self
     }
 
-    /// Build instance properties from a [`Style`](style::Style).
+    /// Build instance properties from a [`Style`].
     ///
     /// Equivalent to `InstanceProperties::from(style)`.
     pub fn from_style_descriptor(style: &Style) -> Self {
@@ -255,19 +255,6 @@ impl Hash for BatchKey {
     }
 }
 
-// --- Mesh cache key ---
-
-/// Canonical key for procedural mesh caching.
-#[deprecated(
-    since = "0.3.3",
-    note = "unused; the recorder now keys its mesh cache on `Shape` directly"
-)]
-#[derive(Debug, Clone, Hash, Eq, PartialEq)]
-pub struct MeshCacheKey {
-    /// Shape descriptor (kind + parameters + detail).
-    pub shape_hash: u64,
-}
-
 // --- Batch ---
 
 /// A single render batch: one mesh + N instances.
@@ -284,14 +271,10 @@ pub struct Batch {
     mesh_handle: Option<Handle<Mesh>>,
     /// Per-instance transforms.
     pub transforms: Vec<InstanceTransform>,
-    /// Per-instance properties.
+    /// Per-instance properties (including deformation and appearance).
     pub properties: Vec<InstanceProperties>,
-    /// Per-instance deformation parameters.
-    pub deformations: Vec<crate::deformation::DeformationParams>,
     /// Number of active instances.
     pub count: usize,
-    /// Capacity (for growth).
-    pub capacity: usize,
     /// Whether transform data has changed since last render.
     pub transform_pending: bool,
     /// Whether property data has changed since last render.
@@ -311,9 +294,7 @@ impl Batch {
             mesh_handle: None,
             transforms: Vec::with_capacity(Self::INITIAL_CAPACITY),
             properties: Vec::with_capacity(Self::INITIAL_CAPACITY),
-            deformations: Vec::with_capacity(Self::INITIAL_CAPACITY),
             count: 0,
-            capacity: Self::INITIAL_CAPACITY,
             transform_pending: false,
             property_pending: false,
             transform_revision: 0,
@@ -339,16 +320,8 @@ impl Batch {
 
     /// Add an instance to this batch.
     pub fn push(&mut self, transform: InstanceTransform, properties: InstanceProperties) {
-        if self.count >= self.capacity {
-            let new_cap = self.capacity.saturating_mul(2);
-            self.capacity = new_cap;
-        }
         self.transforms.push(transform);
         self.properties.push(properties);
-        self.deformations
-            .push(crate::deformation::DeformationParams::from_vec4(
-                properties.deformation,
-            ));
         self.count += 1;
         self.mark_dirty();
     }
@@ -360,7 +333,7 @@ impl Batch {
         deformation: crate::deformation::DeformationParams,
     ) {
         if index < self.count {
-            self.deformations[index] = deformation;
+            self.properties[index].deformation = deformation.to_vec4();
             if !self.property_pending {
                 self.property_revision += 1;
                 self.property_pending = true;
@@ -394,7 +367,6 @@ impl Batch {
     pub fn clear(&mut self) {
         self.transforms.clear();
         self.properties.clear();
-        self.deformations.clear();
         self.count = 0;
         self.mark_dirty();
     }
@@ -661,7 +633,7 @@ impl BatchRecorder {
     }
 
     fn blend_mode_from_flags(flags: Vec4) -> BlendMode {
-        match flags.as_array()[1] as i32 {
+        match flags.y as i32 {
             0 => BlendMode::Opaque,
             1 => BlendMode::Transparent,
             2 => BlendMode::Additive,
@@ -936,7 +908,7 @@ mod tests {
     fn instance_transform_from_trs() {
         let t = InstanceTransform::from_trs(Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY, Vec3::ONE);
         // Translation should be in col3 (column-major)
-        let arr = t.col3.as_array();
+        let arr = t.col3.to_array();
         assert!((arr[0] - 1.0).abs() < 1e-5);
         assert!((arr[1] - 2.0).abs() < 1e-5);
         assert!((arr[2] - 3.0).abs() < 1e-5);
@@ -1166,15 +1138,14 @@ mod grouping_tests {
         let batch = batches[0].1;
         assert_eq!(batch.count, expected.len());
 
-        let buffer = InstancedBufferData::from_slices_with_deformation(
+        let buffer = InstancedBufferData::from_slices(
             &batch.transforms[..batch.count],
             &batch.properties[..batch.count],
-            &batch.deformations[..batch.count],
         );
         assert_eq!(buffer.instance_count as usize, expected.len());
 
         for (i, want) in expected.iter().enumerate() {
-            assert_eq!(batch.deformations[i].to_vec4(), want.to_vec4());
+            assert_eq!(batch.properties[i].deformation, want.to_vec4());
             assert_eq!(buffer.properties[i].deformation, want.to_vec4());
         }
     }
@@ -1257,7 +1228,6 @@ mod grouping_tests {
             for (key, batch) in &batches {
                 prop_assert_eq!(batch.transforms.len(), batch.count);
                 prop_assert_eq!(batch.properties.len(), batch.count);
-                prop_assert_eq!(batch.deformations.len(), batch.count);
                 let layer = key.render_state.layer;
                 prop_assert!((0..3).contains(&layer));
                 prop_assert!(BLENDS.contains(&key.blend_mode));

@@ -7,6 +7,7 @@ mod extrude;
 mod heightfield;
 mod sweep;
 mod triangulate;
+mod types;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -14,11 +15,16 @@ pub(crate) mod test_support;
 mod tests;
 
 pub(crate) use extrude::{
-    bezier_2d_points, lathe_mesh, merge_meshes, merge_meshes_with_spans, polygon_mesh,
-    polyline_2d_mesh, ribbon_2d_mesh,
+    bezier_2d_points, de_casteljau_points, lathe_mesh, merge_meshes, merge_meshes_with_spans,
+    polygon_mesh, polyline_2d_mesh, ribbon_2d_mesh,
 };
 pub(crate) use heightfield::{heightfield_bounds, heightfield_check, heightfield_mesh};
 pub(crate) use sweep::sweep_mesh;
+pub(crate) use triangulate::signed_area;
+pub use types::{
+    HeightfieldBorder, HoleEdge, PartSpan, ShapeBounds, ShapeDetail, SweepFrame, SweepOpening,
+    SweepOptions,
+};
 
 use bevy::math::{Vec2, Vec3};
 use bevy::mesh::Indices;
@@ -31,7 +37,7 @@ pub(super) const SMOOTH_COS: f32 = 0.82;
 pub(super) const WHITE: [f32; 4] = [1.0; 4];
 
 #[derive(Default)]
-pub(super) struct MeshData {
+pub(super) struct MeshBuilder {
     pub(super) positions: Vec<Vec3>,
     pub(super) normals: Vec<Vec3>,
     pub(super) uvs: Vec<Vec2>,
@@ -39,7 +45,7 @@ pub(super) struct MeshData {
     pub(super) indices: Vec<u32>,
 }
 
-impl MeshData {
+impl MeshBuilder {
     pub(super) fn push(&mut self, p: Vec3, n: Vec3, uv: Vec2, color: [f32; 4]) -> u32 {
         let i = self.positions.len() as u32;
         self.positions.push(p);

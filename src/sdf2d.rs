@@ -960,6 +960,7 @@ impl Plugin for SdfMaterial2dPlugin {
             return;
         }
         if crate::app_support::has_embedded_registry(app) {
+            crate::app_support::load_shared_shader_libraries(app);
             bevy::asset::embedded_asset!(app, "shader/sdf2d.wesl");
         }
         app.add_plugins(Material2dPlugin::<SdfMaterial2d>::default());

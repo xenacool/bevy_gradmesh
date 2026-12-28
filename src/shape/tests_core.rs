@@ -1396,7 +1396,8 @@ mod extended_shape_tests {
                 panic!("normals");
             };
             assert!(normals.iter().all(|n| n[2] > 0.99));
-            let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0)
             else {
                 panic!("uvs");
             };
@@ -1797,6 +1798,33 @@ mod rounded_solid_tests {
     fn bounds_convert_to_a_corner_pair() {
         let (lo, hi): (Vec3, Vec3) = Shape::cuboid(Vec3::new(2.0, 4.0, 6.0), 0.0, D).bounds().into();
         assert!((hi - lo - Vec3::new(2.0, 4.0, 6.0)).abs().max_element() < 1e-4);
+    }
+
+    #[test]
+    fn disc_rim_and_ring_emit_planar_centered_uvs() {
+        for shape in [
+            Shape::disc_rim(2.0, 0.4, D),
+            Shape::ring(2.0, 1.2, D),
+        ] {
+            let mesh = shape.build();
+            let pos = positions(&mesh);
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("ring mesh must include UVs");
+            };
+            assert_eq!(pos.len(), uvs.len());
+            for (p, uv) in pos.iter().zip(uvs.iter()) {
+                let p_dir = p.truncate().normalize();
+                let uv_dir = (Vec2::from(*uv) - Vec2::splat(0.5)).normalize();
+                assert!(
+                    p_dir.dot(uv_dir) > 0.999,
+                    "ring UV {:?} is not radially aligned with position {:?}",
+                    uv,
+                    p
+                );
+            }
+        }
     }
 }
 

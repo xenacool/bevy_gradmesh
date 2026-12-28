@@ -10,7 +10,7 @@ The root issue: **ExtendedMaterial inherits the entire PBR pipeline**, including
 
 ## The Standalone Pipeline
 
-The standalone pipeline (`StandaloneRenderPlugin`) bypasses Bevy's PBR system entirely. It uses a pure WGSL shader (`standalone.wgsl`) with no Bevy PBR imports, driving all material variation from per-instance vertex attributes to avoid shader specialization.
+The standalone pipeline (`StandaloneRenderPlugin`) bypasses Bevy's PBR system entirely. It uses a standalone WESL shader (`standalone.wesl`) importing only `bevy_render::view::View` and shared gradient/dash helpers with no Bevy PBR imports, driving all material variation from per-instance vertex attributes to avoid shader specialization.
 
 ### Benefits
 
@@ -73,7 +73,7 @@ fn render(mut commands: Commands, meshes: ResMut<Assets<Mesh>>) {
 
 | Feature | PBR Pipeline (`InstancedBatchData`) | Standalone Pipeline (`StandaloneBatchData`) |
 |---|---|---|
-| Shader | `gradmesh.wgsl` (PBR imports) | `standalone.wgsl` (no imports) |
+| Shader | `instanced.wesl` (PBR lighting imports) | `standalone.wesl` (view uniform only, no PBR) |
 | Descriptor sets | One per material specialization | One shared across all batches |
 | Lighting | Full PBR lighting | None (gradient shading only) |
 | Shadows | Supported | Not supported |

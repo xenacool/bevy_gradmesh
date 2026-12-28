@@ -21,7 +21,6 @@ use bevy::render::render_resource::{BufferUsages, BufferVec};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
 use crate::batch::{InstanceData, InstanceProperties, InstanceTransform};
-use crate::deformation::DeformationParams;
 
 // --- GPU Buffer Data ---
 
@@ -31,37 +30,22 @@ use crate::deformation::DeformationParams;
 pub struct InstancedBufferData {
     /// One transform per instance.
     pub transforms: Vec<InstanceTransform>,
-    /// One set of properties per instance, with the deformation filled in.
+    /// One set of properties per instance (including deformation and appearance).
     pub properties: Vec<InstanceProperties>,
     /// Number of instances.
     pub instance_count: u32,
 }
 
 impl InstancedBufferData {
-    /// Create buffer data from transforms, properties, and deformation slices.
-    pub fn from_slices_with_deformation(
+    /// Create buffer data from transform and property slices.
+    pub fn from_slices(
         transforms: &[InstanceTransform],
         properties: &[InstanceProperties],
-        deformations: &[DeformationParams],
     ) -> Self {
-        let instance_count = transforms
-            .len()
-            .min(properties.len())
-            .min(deformations.len());
-
-        let properties = properties
-            .iter()
-            .zip(deformations)
-            .take(instance_count)
-            .map(|(properties, deformation)| InstanceProperties {
-                deformation: deformation.to_vec4(),
-                ..*properties
-            })
-            .collect();
-
+        let instance_count = transforms.len().min(properties.len());
         Self {
             transforms: transforms[..instance_count].to_vec(),
-            properties,
+            properties: properties[..instance_count].to_vec(),
             instance_count: instance_count as u32,
         }
     }
@@ -297,10 +281,9 @@ pub(crate) fn resolve_batch_mesh(
     u8,
     InstancedBufferData,
 ) {
-    let mut buffer_data = InstancedBufferData::from_slices_with_deformation(
+    let mut buffer_data = InstancedBufferData::from_slices(
         &batch.transforms[..batch.count],
         &batch.properties[..batch.count],
-        &batch.deformations[..batch.count],
     );
 
     if let Some(handle) = batch.mesh_handle() {

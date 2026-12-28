@@ -302,17 +302,12 @@ fn queue_instanced_batches(
             // Compute LOD from camera distance if LodConfig is available
             if let Some(lod_cfg) = &lod_config {
                 let lod_cfg = lod_cfg.as_ref();
-                // Compute average instance position for distance estimation
-                let avg_pos = if let Some(ref mesh_aabb) = batch_data.mesh_aabb {
-                    let transforms = parse_transforms(&batch_data);
-                    if !transforms.is_empty() {
-                        let mat = transforms[0].to_mat4();
-                        let center = mesh_aabb.center;
-                        let p = mat.mul_vec4(center.extend(1.0));
-                        bevy::math::Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w)
-                    } else {
-                        camera_world_pos
-                    }
+                // Estimate batch distance from the first instance's transformed center.
+                let avg_pos = if let (Some(mesh_aabb), Some(first)) =
+                    (batch_data.mesh_aabb.as_ref(), batch_data.transforms.first())
+                {
+                    let mat = Mat4::from_cols(first.col0, first.col1, first.col2, first.col3);
+                    mat.transform_point3(mesh_aabb.center)
                 } else {
                     camera_world_pos
                 };
@@ -343,13 +338,16 @@ fn queue_instanced_batches(
             };
 
             // Perform frustum culling if mesh bounds are available
+            let instance_count = (batch_data.instance_count as usize).min(batch_data.transforms.len());
             let (visible_count, culled_count) = if let Some(ref mesh_aabb) = batch_data.mesh_aabb {
-                let transforms = parse_transforms(&batch_data);
-                let visible = culling::cull_instances(&frustum, mesh_aabb, &transforms);
-                let culled = batch_data.instance_count as usize - visible.len();
-                (visible.len(), culled)
+                let visible = culling::count_visible_instances(
+                    &frustum,
+                    mesh_aabb,
+                    &batch_data.transforms[..instance_count],
+                );
+                (visible, instance_count - visible)
             } else {
-                (batch_data.instance_count as usize, 0)
+                (instance_count, 0)
             };
 
             // Update stats
@@ -394,21 +392,6 @@ fn queue_instanced_batches(
     }
 }
 
-/// Parse transform data from InstancedBatchData into culling InstanceTransforms.
-fn parse_transforms(batch_data: &InstancedBatchData) -> Vec<culling::InstanceTransform> {
-    batch_data
-        .transforms
-        .iter()
-        .take(batch_data.instance_count as usize)
-        .map(|t| culling::InstanceTransform {
-            col0: [t.col0.x, t.col0.y, t.col0.z, t.col0.w],
-            col1: [t.col1.x, t.col1.y, t.col1.z, t.col1.w],
-            col2: [t.col2.x, t.col2.y, t.col2.z, t.col2.w],
-            col3: [t.col3.x, t.col3.y, t.col3.z, t.col3.w],
-        })
-        .collect()
-}
-
 // --- Plugin ---
 
 #[derive(Resource)]
@@ -431,6 +414,8 @@ impl Plugin for InstancedRenderPlugin {
         if !app.is_plugin_added::<crate::render_pipeline::InstancedStatsPlugin>() {
             app.add_plugins(crate::render_pipeline::InstancedStatsPlugin);
         }
+
+        crate::app_support::load_shared_shader_libraries(app);
 
         // Without a render sub-app (a headless app or a test), skip
         // `ExtractComponentPlugin` (which attaches a render-world removal observer)
