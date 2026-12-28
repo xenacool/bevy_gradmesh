@@ -73,7 +73,7 @@ pub mod shape;
 mod standalone_pipeline;
 pub mod style;
 
-pub use mesh::{mesh_utils, outline, polyline_gpu, spline};
+pub use mesh::{mesh_data, mesh_utils, outline, polyline_gpu, spline};
 #[cfg(feature = "pbr")]
 pub use render::{instanced_render, material_interning};
 pub(crate) use render::render_pipeline;
@@ -106,6 +106,7 @@ pub use material_interning::{
     warn_excessive_materials,
 };
 pub use material2d::{GradMesh2dPlugin, GradMeshMaterial2d};
+pub use mesh_data::{MeshData, MeshDataError};
 pub use mesh_utils::{apply_box_projected_uvs, compute_analytic_tangents, subdivide_mesh};
 pub use mix_space::MixSpace;
 pub use outline::{arch, blob, rounded_rectangle};
@@ -129,7 +130,9 @@ pub use shape::{
     SweepOptions, WallOpening,
 };
 pub use spline::{BakedSpline, CatmullRomSpline, SplineError, SplineFrame};
-pub use standalone_pipeline::{StandaloneRenderPlugin, render_standalone_batches};
+pub use standalone_pipeline::{
+    StandaloneBatchData, StandaloneRenderPlugin, render_standalone_batches,
+};
 pub use style::{
     BlendMode, ColorMode, ColorRamp, Dash, DashType, DirectionSpace, MAX_RAMP_STOPS, Noise, Rim,
     ShapeType, Stripes, Style,

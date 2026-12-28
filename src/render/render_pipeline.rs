@@ -273,6 +273,65 @@ impl bevy::app::Plugin for InstancedStatsPlugin {
     }
 }
 
+/// Maps a batch mesh's vertex count to an LOD bucket (0 = Minimal .. 4 = Extreme).
+fn lod_level_for_mesh(mesh: &bevy::render::mesh::Mesh) -> u8 {
+    match mesh.count_vertices() {
+        0..50 => 0,
+        50..100 => 1,
+        100..200 => 2,
+        200..400 => 3,
+        _ => 4,
+    }
+}
+
+/// Resolves a batch's mesh handle, local AABB, LOD bucket, and GPU instance buffer.
+///
+/// External `Handle<Mesh>` batches reuse the caller's handle directly without cloning
+/// CPU mesh buffers and fill `direction.w` from the mesh AABB for gradient styles.
+pub(crate) fn resolve_batch_mesh(
+    batch: &crate::batch::Batch,
+    meshes: &mut bevy::asset::Assets<bevy::render::mesh::Mesh>,
+) -> (
+    bevy::asset::Handle<bevy::render::mesh::Mesh>,
+    Option<crate::culling::AABB>,
+    u8,
+    InstancedBufferData,
+) {
+    let mut buffer_data = InstancedBufferData::from_slices_with_deformation(
+        &batch.transforms[..batch.count],
+        &batch.properties[..batch.count],
+        &batch.deformations[..batch.count],
+    );
+
+    if let Some(handle) = batch.mesh_handle() {
+        let mesh_ref = meshes.get(handle);
+        let aabb = mesh_ref.and_then(crate::culling::AABB::from_mesh);
+        let lod = mesh_ref.map_or(4, lod_level_for_mesh);
+        if let Some(aabb) = aabb {
+            for (t, props) in buffer_data
+                .transforms
+                .iter()
+                .zip(buffer_data.properties.iter_mut())
+            {
+                if props.flags.x > 0.5 && props.direction.w == 0.0 {
+                    let scale = bevy::math::Vec3::new(
+                        bevy::math::Vec3::new(t.col0.x, t.col0.y, t.col0.z).length(),
+                        bevy::math::Vec3::new(t.col1.x, t.col1.y, t.col1.z).length(),
+                        bevy::math::Vec3::new(t.col2.x, t.col2.y, t.col2.z).length(),
+                    );
+                    props.direction.w = (aabb.half_extents * scale).max_element().max(1e-4);
+                }
+            }
+        }
+        (handle.clone(), aabb, lod, buffer_data)
+    } else {
+        let handle = meshes.add(batch.mesh.clone());
+        let aabb = crate::culling::AABB::from_mesh(&batch.mesh);
+        let lod = lod_level_for_mesh(&batch.mesh);
+        (handle, aabb, lod, buffer_data)
+    }
+}
+
 /// Triangles one instance of `mesh` draws, assuming triangle lists.
 pub(crate) fn triangles_per_instance(mesh: &bevy::render::mesh::RenderMesh) -> u64 {
     use bevy::render::mesh::RenderMeshBufferInfo;

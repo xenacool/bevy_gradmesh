@@ -15,7 +15,9 @@
 //! vertex shader reads per-instance attributes to compute world position and
 //! gradient shading.
 
+use bevy::asset::{AssetId, Handle, RenderAssetUsages};
 use bevy::math::{Mat4, Quat, Vec3};
+use bevy::mesh::PrimitiveTopology;
 use bevy::render::mesh::Mesh;
 use bevy::render::render_resource::ShaderType;
 use bevy::transform::components::Transform;
@@ -91,6 +93,18 @@ impl InstanceProperties {
             deformation: Vec4::default(),
             appearance: Vec4::default(),
         }
+    }
+
+    pub(crate) fn solid_color(color: [f32; 4]) -> Self {
+        Self::from_style(
+            color,
+            color,
+            [0.0, 1.0, 0.0, 0.0],
+            ColorMode::Single,
+            BlendMode::Opaque,
+            MixSpace::default(),
+            None,
+        )
     }
 
     /// Build instance properties from loose values.
@@ -199,16 +213,28 @@ impl From<&Style> for InstanceProperties {
 
 // --- Batch key ---
 
+/// High-bit tag separating externally registered [`Handle<Mesh>`] IDs from
+/// built-in [`Shape`] IDs in [`BatchKey::mesh_id`].
+const EXTERNAL_MESH_ID_BIT: u64 = 1u64 << 63;
+
 /// Identifies a render batch: shapes with the same mesh geometry and material
 /// variant can share a single draw call.
 #[derive(Debug, Clone)]
 pub struct BatchKey {
-    /// Recorder-local mesh identifier, unique per distinct shape (kind + parameters + detail).
+    /// Recorder-local mesh identifier, unique per distinct shape or external `Handle<Mesh>`.
     pub mesh_id: u64,
     /// Blend mode determines the render pass and sorting.
     pub blend_mode: BlendMode,
     /// Depth state affects render order.
     pub render_state: RenderState,
+}
+
+impl BatchKey {
+    /// Returns `true` if this batch references an externally supplied `Handle<Mesh>`.
+    #[must_use]
+    pub const fn is_external_mesh(&self) -> bool {
+        (self.mesh_id & EXTERNAL_MESH_ID_BIT) != 0
+    }
 }
 
 impl PartialEq for BatchKey {
@@ -249,8 +275,13 @@ pub struct MeshCacheKey {
 /// Supports dirty tracking so only changed batches upload new GPU data
 /// each frame
 pub struct Batch {
-    /// Shared mesh geometry.
+    /// Shared mesh geometry for built-in [`Shape`] batches.
+    ///
+    /// External `Handle<Mesh>` batches store an empty placeholder here and
+    /// expose the caller's asset handle via [`Batch::mesh_handle`].
     pub mesh: Mesh,
+    /// External mesh handle when this batch was recorded from a `Handle<Mesh>`.
+    mesh_handle: Option<Handle<Mesh>>,
     /// Per-instance transforms.
     pub transforms: Vec<InstanceTransform>,
     /// Per-instance properties.
@@ -277,6 +308,7 @@ impl Batch {
     pub fn new(mesh: Mesh) -> Self {
         Self {
             mesh,
+            mesh_handle: None,
             transforms: Vec::with_capacity(Self::INITIAL_CAPACITY),
             properties: Vec::with_capacity(Self::INITIAL_CAPACITY),
             deformations: Vec::with_capacity(Self::INITIAL_CAPACITY),
@@ -287,6 +319,22 @@ impl Batch {
             transform_revision: 0,
             property_revision: 0,
         }
+    }
+
+    pub(crate) fn new_external(handle: Handle<Mesh>) -> Self {
+        let mut batch = Self::new(Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        ));
+        batch.mesh_handle = Some(handle);
+        batch
+    }
+
+    /// Returns the externally supplied [`Handle<Mesh>`] if this batch was
+    /// recorded from an external mesh asset rather than a built-in [`Shape`].
+    #[must_use]
+    pub fn mesh_handle(&self) -> Option<&Handle<Mesh>> {
+        self.mesh_handle.as_ref()
     }
 
     /// Add an instance to this batch.
@@ -464,6 +512,8 @@ pub struct BatchRecorder {
     /// Cached meshes keyed on the shape itself, each with a recorder-local id used in
     /// [`BatchKey::mesh_id`]. Ids are sequential, so two shapes can never collide.
     mesh_cache: RecorderMeshCache,
+    /// Recorder-local tagged IDs for externally registered `Handle<Mesh>` assets.
+    external_mesh_ids: HashMap<AssetId<Mesh>, u64>,
     /// Current transform state for relative positioning.
     position: Vec3,
     rotation: Quat,
@@ -483,6 +533,7 @@ impl BatchRecorder {
         Self {
             batches: HashMap::new(),
             mesh_cache: RecorderMeshCache::new(),
+            external_mesh_ids: HashMap::new(),
             pending_deformation: crate::deformation::DeformationParams::none(),
             pending_appearance: AppearanceSnapshot::static_appearance(),
             position: Vec3::ZERO,
@@ -629,31 +680,79 @@ impl BatchRecorder {
 
     /// Draw any [`Shape`] with a solid RGBA colour at the current cursor transform.
     pub fn draw(&mut self, shape: &Shape, color: [f32; 4]) {
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            ColorMode::Single,
-            BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_instance(shape, props);
+        self.add_instance(shape, InstanceProperties::solid_color(color));
     }
 
     /// Draw any [`Shape`] using a [`crate::Style`] at the current cursor transform.
     pub fn draw_styled(&mut self, shape: &Shape, style: &crate::Style) {
-        let u = style.build_uniforms();
-        let props = InstanceProperties {
-            color: u.color,
-            secondary_color: u.secondary_color,
-            direction: u.direction,
-            flags: u.flags,
-            dash: u.dash,
-            deformation: Vec4::default(),
-            appearance: Vec4::default(),
+        self.add_instance(shape, InstanceProperties::from_uniform(&style.build_uniforms()));
+    }
+
+    /// Registers an external [`Handle<Mesh>`] and returns its stable recorder-local
+    /// [`BatchKey::mesh_id`].
+    ///
+    /// External mesh IDs live in a disjoint namespace from built-in [`Shape`] IDs
+    /// and never clone CPU mesh data.
+    pub fn register_mesh(&mut self, mesh: &Handle<Mesh>) -> u64 {
+        let asset_id = mesh.id();
+        if let Some(&id) = self.external_mesh_ids.get(&asset_id) {
+            return id;
+        }
+        let id = EXTERNAL_MESH_ID_BIT | (self.external_mesh_ids.len() as u64);
+        self.external_mesh_ids.insert(asset_id, id);
+        id
+    }
+
+    /// Add an instance of an external [`Handle<Mesh>`] at the current cursor transform.
+    pub fn add_mesh_instance(&mut self, mesh: &Handle<Mesh>, properties: InstanceProperties) {
+        let transform = Transform {
+            translation: self.position,
+            rotation: self.rotation,
+            scale: self.scale,
         };
-        self.add_instance(shape, props);
+        self.add_mesh_instance_with_state(mesh, properties, transform, self.render_state);
+    }
+
+    /// Add an instance of an external [`Handle<Mesh>`] with explicit transform and
+    /// render state without mutating the recorder's cursor state.
+    pub fn add_mesh_instance_with_state(
+        &mut self,
+        mesh: &Handle<Mesh>,
+        mut properties: InstanceProperties,
+        transform: Transform,
+        render_state: RenderState,
+    ) {
+        let instance_transform =
+            InstanceTransform::from_trs(transform.translation, transform.rotation, transform.scale);
+
+        let deformation = self.pending_deformation;
+        properties.deformation = deformation.to_vec4();
+        self.pending_deformation = crate::deformation::DeformationParams::none();
+
+        let appearance = self.pending_appearance;
+        properties.appearance = appearance.to_vec4();
+        self.pending_appearance = AppearanceSnapshot::static_appearance();
+
+        let key = BatchKey {
+            mesh_id: self.register_mesh(mesh),
+            blend_mode: Self::blend_mode_from_flags(properties.flags),
+            render_state,
+        };
+        let batch = self
+            .batches
+            .entry(key)
+            .or_insert_with(|| Batch::new_external(mesh.clone()));
+        batch.push(instance_transform, properties);
+    }
+
+    /// Draw an external [`Handle<Mesh>`] with a solid RGBA colour at the current cursor transform.
+    pub fn draw_mesh(&mut self, mesh: &Handle<Mesh>, color: [f32; 4]) {
+        self.add_mesh_instance(mesh, InstanceProperties::solid_color(color));
+    }
+
+    /// Draw an external [`Handle<Mesh>`] using a [`crate::Style`] at the current cursor transform.
+    pub fn draw_mesh_styled(&mut self, mesh: &Handle<Mesh>, style: &crate::Style) {
+        self.add_mesh_instance(mesh, InstanceProperties::from_uniform(&style.build_uniforms()));
     }
 
     /// Iterates over all non-empty recorded batches.
@@ -1077,6 +1176,62 @@ mod grouping_tests {
         for (i, want) in expected.iter().enumerate() {
             assert_eq!(batch.deformations[i].to_vec4(), want.to_vec4());
             assert_eq!(buffer.properties[i].deformation, want.to_vec4());
+        }
+    }
+
+    #[test]
+    fn external_mesh_handles_coalesce_and_stay_disjoint_from_shapes() {
+        let mut meshes = bevy::asset::Assets::<Mesh>::default();
+        let h_a = meshes.add(Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        ));
+        let h_b = meshes.add(Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        ));
+        let sphere = Shape::sphere(0.5, crate::shape::ShapeDetail::Low);
+
+        let mut recorder = BatchRecorder::new();
+        let id_a = recorder.register_mesh(&h_a);
+        let id_b = recorder.register_mesh(&h_b);
+        assert_ne!(id_a, id_b);
+        assert_eq!(recorder.register_mesh(&h_a), id_a);
+
+        recorder.begin();
+        recorder.set_position(Vec3::ZERO);
+        recorder.draw(&sphere, [1.0, 0.0, 0.0, 1.0]);
+        recorder.set_position(Vec3::X);
+        recorder.draw_mesh(&h_a, [0.0, 1.0, 0.0, 1.0]);
+        recorder.set_position(Vec3::Y);
+        recorder.draw_mesh(&h_a, [0.0, 0.0, 1.0, 1.0]);
+        recorder.set_position(Vec3::Z);
+        recorder.draw_mesh(&h_b, [1.0, 1.0, 0.0, 1.0]);
+        recorder.end();
+
+        assert_eq!(recorder.batch_count(), 3);
+        assert_eq!(recorder.total_instances(), 4);
+
+        let external_batches: Vec<_> = recorder
+            .non_empty_batches()
+            .filter(|(k, _)| k.is_external_mesh())
+            .collect();
+        let shape_batches: Vec<_> = recorder
+            .non_empty_batches()
+            .filter(|(k, _)| !k.is_external_mesh())
+            .collect();
+        assert_eq!(external_batches.len(), 2);
+        assert_eq!(shape_batches.len(), 1);
+        assert!(shape_batches[0].1.mesh_handle().is_none());
+
+        for (_, batch) in external_batches {
+            let handle = batch.mesh_handle().expect("external batch must carry handle");
+            if handle.id() == h_a.id() {
+                assert_eq!(batch.count, 2);
+            } else {
+                assert_eq!(handle.id(), h_b.id());
+                assert_eq!(batch.count, 1);
+            }
         }
     }
 

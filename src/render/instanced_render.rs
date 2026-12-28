@@ -603,17 +603,6 @@ impl SpecializedMeshPipeline for InstancedPipeline {
     }
 }
 
-/// Maps a batch mesh's vertex count to an LOD bucket (0 = Minimal .. 4 = Extreme).
-pub(crate) fn lod_level_for_mesh(mesh: &Mesh) -> u8 {
-    match mesh.count_vertices() {
-        0..50 => 0,
-        50..100 => 1,
-        100..200 => 2,
-        200..400 => 3,
-        _ => 4,
-    }
-}
-
 impl crate::batch::BatchRecorder {
     /// Spawns entities with [`InstancedBatchData`] components from the collected
     /// batches. Each batch becomes one entity that the GPU instanced render
@@ -626,25 +615,19 @@ impl crate::batch::BatchRecorder {
         mut meshes: bevy::ecs::system::ResMut<bevy::asset::Assets<Mesh>>,
         parent: Option<bevy::prelude::Entity>,
     ) -> Vec<bevy::prelude::Entity> {
-        use crate::render_pipeline::InstancedBufferData;
+        use crate::render_pipeline::resolve_batch_mesh;
         use crate::style::BlendMode;
 
         let mut spawned = Vec::new();
 
         for (key, batch) in self.non_empty_batches() {
-            let mesh_handle = meshes.add(batch.mesh.clone());
-            let buffer_data = InstancedBufferData::from_slices_with_deformation(
-                &batch.transforms[..batch.count],
-                &batch.properties[..batch.count],
-                &batch.deformations[..batch.count],
-            );
+            let (mesh_handle, mesh_aabb, lod_level, buffer_data) =
+                resolve_batch_mesh(batch, &mut meshes);
             let custom_shader = match &key.blend_mode {
                 BlendMode::Custom(handle) => Some(handle.clone()),
                 _ => None,
             };
             let mesh_id = mesh_handle.id();
-            let mesh_aabb = AABB::from_mesh(&batch.mesh);
-            let lod_level = lod_level_for_mesh(&batch.mesh);
 
             let entity_id = commands
                 .spawn((
