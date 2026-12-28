@@ -1,6 +1,6 @@
 [package]
 name = "bevy_gradmesh"
-version = "0.4.6"
+version = "0.4.7"
 authors = ["Jessica Collins (https://github.com/xenacool)"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -223,3 +223,12 @@ required-features = ["path-ops"]
 [[example]]
 name = "instanced_2d"
 path = "examples/instanced_2d.rs"
+
+[[example]]
+name = "instanced_2d_dynamic"
+path = "examples/instanced_2d_dynamic.rs"
+
+[[example]]
+name = "instanced_mesh_swap"
+path = "examples/instanced_mesh_swap.rs"
+required-features = ["pbr"]

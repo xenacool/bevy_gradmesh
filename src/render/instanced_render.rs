@@ -28,8 +28,8 @@ use bevy::render::mesh::allocator::MeshSlabs;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo, allocator::MeshAllocator};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::{
-    AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem,
-    RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
+    AddRenderCommand, DrawFunctions, PhaseItem, RenderCommand, RenderCommandResult,
+    SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
 };
 use bevy::render::render_resource::*;
 use bevy::render::renderer::RenderDevice;
@@ -42,7 +42,10 @@ use bevy::prelude::Shader;
 use crate::batch::{InstanceProperties, InstanceTransform};
 use crate::culling::{self, AABB};
 use crate::lod::LodConfig;
-use crate::render_pipeline::{InstanceBuffer, InstancedStats, new_instance_buffer, upload_instances};
+use crate::render_pipeline::{
+    InstanceBuffer, InstancedStats, QueuedOpaque3dEntities, effective_instance_count,
+    new_instance_buffer, upload_instances,
+};
 
 // --- Extracted Batch Data ---
 
@@ -82,6 +85,18 @@ pub struct InstancedGpuBuffers {
     /// Number of instances.
     instance_count: u32,
 }
+
+impl InstancedGpuBuffers {
+    /// Current GPU instance count recorded for this batch.
+    #[cfg(test)]
+    pub(crate) fn instance_count(&self) -> u32 {
+        self.instance_count
+    }
+}
+
+/// Render-world tracker of `MainEntity` entries queued by [`InstancedRenderPlugin`].
+#[derive(Resource, Default)]
+struct InstancedQueuedEntities(QueuedOpaque3dEntities);
 
 // --- Pipeline ---
 
@@ -147,6 +162,10 @@ impl<P: PhaseItem> RenderCommand<P> for DrawInstancedBatchImpl {
         let Some((gpu_buffers, batch_data)) = item_query else {
             return RenderCommandResult::Skip;
         };
+        let draw_count = gpu_buffers.instance_count.min(batch_data.instance_count);
+        if draw_count == 0 {
+            return RenderCommandResult::Skip;
+        }
         let mesh_asset_id = batch_data.mesh_id;
 
         let Some(gpu_mesh) = meshes.into_inner().get(mesh_asset_id) else {
@@ -182,11 +201,11 @@ impl<P: PhaseItem> RenderCommand<P> for DrawInstancedBatchImpl {
                 pass.draw_indexed(
                     index_buffer_slice.range.start..(index_buffer_slice.range.start + count),
                     vertex_buffer_slice.range.start as i32,
-                    0..gpu_buffers.instance_count,
+                    0..draw_count,
                 );
             }
             RenderMeshBufferInfo::NonIndexed => {
-                pass.draw(vertex_buffer_slice.range, 0..gpu_buffers.instance_count);
+                pass.draw(vertex_buffer_slice.range, 0..draw_count);
             }
         }
 
@@ -207,44 +226,58 @@ fn prepare_instanced_buffers(
 ) {
     // Create buffers for new batches
     for (entity, batch_data) in &new_batches {
-        if batch_data.instance_count == 0 {
+        let effective_count = effective_instance_count(
+            batch_data.instance_count,
+            &batch_data.transforms,
+            &batch_data.properties,
+        );
+        if effective_count == 0 {
             continue;
         }
 
         let mut buffer = new_instance_buffer("instanced batch data buffer");
-        upload_instances(
+        let uploaded = upload_instances(
             &mut buffer,
             &batch_data.transforms,
             &batch_data.properties,
-            batch_data.instance_count,
+            effective_count,
             &render_device,
             &render_queue,
             &mut stats,
         );
         commands.entity(entity).insert(InstancedGpuBuffers {
             buffer,
-            instance_count: batch_data.instance_count,
+            instance_count: uploaded,
         });
     }
 
-    // Re-upload dirty batches
+    // Re-upload dirty batches and zero hidden batches
     for (batch_data, mut gpu_buffers) in &mut dirty_batches {
-        if !batch_data.dirty || batch_data.instance_count == 0 {
+        let effective_count = effective_instance_count(
+            batch_data.instance_count,
+            &batch_data.transforms,
+            &batch_data.properties,
+        );
+        if effective_count == 0 {
+            gpu_buffers.instance_count = 0;
+            continue;
+        }
+        if !batch_data.dirty && gpu_buffers.instance_count == effective_count {
             continue;
         }
 
         // The buffer vector grows its GPU buffer when the batch got bigger; the draw call
         // always uses the batch's current count.
-        upload_instances(
+        let uploaded = upload_instances(
             &mut gpu_buffers.buffer,
             &batch_data.transforms,
             &batch_data.properties,
-            batch_data.instance_count,
+            effective_count,
             &render_device,
             &render_queue,
             &mut stats,
         );
-        gpu_buffers.instance_count = batch_data.instance_count;
+        gpu_buffers.instance_count = uploaded;
     }
 }
 
@@ -259,18 +292,52 @@ fn queue_instanced_batches(
     meshes: Res<RenderAssets<RenderMesh>>,
     mut instanced_batches: Query<(Entity, &MainEntity, &mut InstancedBatchData)>,
     mut opaque_render_phases: ResMut<ViewBinnedRenderPhases<Opaque3d>>,
+    mut queued: ResMut<InstancedQueuedEntities>,
     views: Query<&ExtractedView>,
     view_key_cache: Res<ViewKeyCache>,
     mut stats: ResMut<InstancedStats>,
     lod_config: Option<Res<LodConfig>>,
 ) {
+    queued.0.clear_all(&mut opaque_render_phases);
+
     let Some(instanced_pipeline) = instanced_pipeline else {
         return;
     };
     let draw_instanced = opaque_draw_functions.read().id::<DrawInstancedBatch>();
 
+    queue_instanced_batches_with(
+        draw_instanced,
+        &meshes,
+        &mut instanced_batches,
+        &mut opaque_render_phases,
+        &mut queued.0,
+        &views,
+        &view_key_cache,
+        &mut stats,
+        lod_config.as_deref(),
+        |key, mesh| {
+            pipelines
+                .specialize(&pipeline_cache, &instanced_pipeline, key, &mesh.layout)
+                .ok()
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_instanced_batches_with(
+    draw_instanced: bevy::render::render_phase::DrawFunctionId,
+    meshes: &RenderAssets<RenderMesh>,
+    instanced_batches: &mut Query<(Entity, &MainEntity, &mut InstancedBatchData)>,
+    opaque_render_phases: &mut ViewBinnedRenderPhases<Opaque3d>,
+    queued: &mut QueuedOpaque3dEntities,
+    views: &Query<&ExtractedView>,
+    view_key_cache: &ViewKeyCache,
+    stats: &mut InstancedStats,
+    lod_config: Option<&LodConfig>,
+    mut specialize: impl FnMut(MeshPipelineKey, &RenderMesh) -> Option<CachedRenderPipelineId>,
+) {
     let mut first_view = true;
-    for view in &views {
+    for view in views {
         let Some(opaque_phase) = opaque_render_phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
@@ -290,8 +357,13 @@ fn queue_instanced_batches(
         // Camera world position for LOD distance computation
         let camera_world_pos = view.world_from_view.translation();
 
-        for (render_entity, &main_entity, mut batch_data) in &mut instanced_batches {
-            if batch_data.instance_count == 0 {
+        for (render_entity, &main_entity, mut batch_data) in instanced_batches.iter_mut() {
+            let instance_count = effective_instance_count(
+                batch_data.instance_count,
+                &batch_data.transforms,
+                &batch_data.properties,
+            ) as usize;
+            if instance_count == 0 {
                 continue;
             }
 
@@ -300,8 +372,7 @@ fn queue_instanced_batches(
             };
 
             // Compute LOD from camera distance if LodConfig is available
-            if let Some(lod_cfg) = &lod_config {
-                let lod_cfg = lod_cfg.as_ref();
+            if let Some(lod_cfg) = lod_config {
                 // Estimate batch distance from the first instance's transformed center.
                 let avg_pos = if let (Some(mesh_aabb), Some(first)) =
                     (batch_data.mesh_aabb.as_ref(), batch_data.transforms.first())
@@ -331,14 +402,11 @@ fn queue_instanced_batches(
                     mesh.index_format(),
                 );
 
-            let Ok(pipeline) =
-                pipelines.specialize(&pipeline_cache, &instanced_pipeline, key, &mesh.layout)
-            else {
+            let Some(pipeline) = specialize(key, mesh) else {
                 continue;
             };
 
             // Perform frustum culling if mesh bounds are available
-            let instance_count = (batch_data.instance_count as usize).min(batch_data.transforms.len());
             let (visible_count, culled_count) = if let Some(ref mesh_aabb) = batch_data.mesh_aabb {
                 let visible = culling::count_visible_instances(
                     &frustum,
@@ -351,7 +419,7 @@ fn queue_instanced_batches(
             };
 
             // Update stats
-            stats.total_instances_before_cull += batch_data.instance_count as usize;
+            stats.total_instances_before_cull += instance_count;
             stats.culled_instances += culled_count;
             stats.total_instances += visible_count;
             stats.batch_count += 1;
@@ -370,10 +438,13 @@ fn queue_instanced_batches(
                 continue;
             }
             stats.draw_calls += 1;
-            stats.visible_triangles += visible_count as u64 * crate::render_pipeline::triangles_per_instance(mesh);
+            stats.visible_triangles +=
+                visible_count as u64 * crate::render_pipeline::triangles_per_instance(mesh);
 
-            // Add to the opaque render phase
-            opaque_phase.add(
+            // Add to the opaque render phase and record for next-frame cleanup
+            queued.add(
+                view.retained_view_entity,
+                opaque_phase,
                 Opaque3dBatchSetKey {
                     draw_function: draw_instanced,
                     pipeline,
@@ -385,8 +456,6 @@ fn queue_instanced_batches(
                     asset_id: batch_data.mesh_id.untyped(),
                 },
                 (render_entity, main_entity),
-                InputUniformIndex::default(),
-                BinnedRenderPhaseType::NonMesh,
             );
         }
     }
@@ -432,6 +501,7 @@ impl Plugin for InstancedRenderPlugin {
         render_app
             .add_render_command::<Opaque3d, DrawInstancedBatch>()
             .init_resource::<InstancedPipelineCache>()
+            .init_resource::<InstancedQueuedEntities>()
             .init_resource::<InstancedStats>()
             .add_systems(
                 RenderStartup,

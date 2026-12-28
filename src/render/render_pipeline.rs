@@ -66,11 +66,25 @@ pub(crate) fn new_instance_buffer(label: &str) -> InstanceBuffer {
     buffer
 }
 
+/// Number of instances backed by both transform and property slices, capped at `instance_count`.
+pub(crate) fn effective_instance_count(
+    instance_count: u32,
+    transforms: &[InstanceTransform],
+    properties: &[InstanceProperties],
+) -> u32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let count = transforms
+        .len()
+        .min(properties.len())
+        .min(instance_count as usize) as u32;
+    count
+}
+
 /// Writes a batch's instances into `buffer` and queues the GPU upload.
 ///
 /// Counts the upload in `stats`: a first allocation, a reallocation when the batch grew
 /// past the buffer's capacity, and the bytes written. Uses as many instances as both
-/// slices hold, never more than `instance_count`.
+/// slices hold, never more than `instance_count`. Returns the uploaded instance count.
 pub(crate) fn upload_instances(
     buffer: &mut InstanceBuffer,
     transforms: &[InstanceTransform],
@@ -79,11 +93,9 @@ pub(crate) fn upload_instances(
     device: &RenderDevice,
     queue: &RenderQueue,
     stats: &mut InstancedStats,
-) {
-    let count = transforms
-        .len()
-        .min(properties.len())
-        .min(instance_count as usize);
+) -> u32 {
+    let count_u32 = effective_instance_count(instance_count, transforms, properties);
+    let count = count_u32 as usize;
 
     let had_buffer = buffer.buffer().is_some();
     let capacity_before = buffer.capacity();
@@ -105,6 +117,67 @@ pub(crate) fn upload_instances(
     }
     stats.dirty_batch_count += 1;
     stats.gpu_upload_bytes += (count * std::mem::size_of::<InstanceData>()) as u64;
+    count_u32
+}
+
+/// Tracks which `MainEntity` items a custom instanced pipeline has added to each
+/// view's retained `BinnedRenderPhase<Opaque3d>`, so stale bins can be removed at
+/// the start of every frame before active visible batches are re-queued.
+#[derive(Default)]
+pub(crate) struct QueuedOpaque3dEntities {
+    per_view: std::collections::HashMap<
+        bevy::render::view::RetainedViewEntity,
+        Vec<bevy::render::sync_world::MainEntity>,
+    >,
+}
+
+impl QueuedOpaque3dEntities {
+    /// Removes every previously queued `MainEntity` from its view's `Opaque3d`
+    /// phase and drops tracking entries for views that no longer exist.
+    pub(crate) fn clear_all(
+        &mut self,
+        phases: &mut bevy::render::render_phase::ViewBinnedRenderPhases<
+            bevy::core_pipeline::core_3d::Opaque3d,
+        >,
+    ) {
+        self.per_view.retain(|view_entity, queued| {
+            if let Some(phase) = phases.get_mut(view_entity) {
+                for main_entity in queued.drain(..) {
+                    phase.remove(main_entity);
+                }
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Adds a batch item as `BinnedRenderPhaseType::NonMesh` and records its
+    /// `MainEntity` for cleanup on the next frame. Removes any prior entry for
+    /// `main_entity` first so repeated adds cannot orphan an earlier bin.
+    pub(crate) fn add(
+        &mut self,
+        view_entity: bevy::render::view::RetainedViewEntity,
+        phase: &mut bevy::render::render_phase::BinnedRenderPhase<
+            bevy::core_pipeline::core_3d::Opaque3d,
+        >,
+        batch_set_key: bevy::core_pipeline::core_3d::Opaque3dBatchSetKey,
+        bin_key: bevy::core_pipeline::core_3d::Opaque3dBinKey,
+        entities: (Entity, bevy::render::sync_world::MainEntity),
+    ) {
+        phase.remove(entities.1);
+        phase.add(
+            batch_set_key,
+            bin_key,
+            entities,
+            bevy::render::render_phase::InputUniformIndex::default(),
+            bevy::render::render_phase::BinnedRenderPhaseType::NonMesh,
+        );
+        self.per_view
+            .entry(view_entity)
+            .or_default()
+            .push(entities.1);
+    }
 }
 
 // --- Statistics ---

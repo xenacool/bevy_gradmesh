@@ -195,6 +195,13 @@ pub struct InstancedSdf2dGpuBuffer {
     count: u32,
 }
 
+impl InstancedSdf2dGpuBuffer {
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+}
+
 #[doc(hidden)]
 #[derive(Resource)]
 pub struct InstancedSdf2dPipeline {
@@ -361,7 +368,9 @@ impl<P: PhaseItem> RenderCommand<P> for DrawInstancedSdf2dImpl {
         let Some((gpu, batch)) = item_query else {
             return RenderCommandResult::Skip;
         };
-        if gpu.count == 0 {
+        #[allow(clippy::cast_possible_truncation)]
+        let draw_count = gpu.count.min(batch.instances.len() as u32);
+        if draw_count == 0 {
             return RenderCommandResult::Skip;
         }
         let mesh_id = batch.mesh.id();
@@ -388,11 +397,11 @@ impl<P: PhaseItem> RenderCommand<P> for DrawInstancedSdf2dImpl {
                 pass.draw_indexed(
                     index_slice.range.start..(index_slice.range.start + *count),
                     vertex_slice.range.start as i32,
-                    0..gpu.count,
+                    0..draw_count,
                 );
             }
             RenderMeshBufferInfo::NonIndexed => {
-                pass.draw(vertex_slice.range, 0..gpu.count);
+                pass.draw(vertex_slice.range, 0..draw_count);
             }
         }
         RenderCommandResult::Success
@@ -426,7 +435,9 @@ fn prepare_instanced_sdf2d_buffers(
         let count = batch.instances.len() as u32;
         match gpu {
             Some(mut existing) => {
-                if batch.dirty || existing.count != count {
+                if count == 0 {
+                    existing.count = 0;
+                } else if batch.dirty || existing.count != count {
                     existing.buffer.clear();
                     for &inst in &batch.instances {
                         existing.buffer.push(inst);
@@ -436,6 +447,9 @@ fn prepare_instanced_sdf2d_buffers(
                 }
             }
             None => {
+                if count == 0 {
+                    continue;
+                }
                 let mut buffer = BufferVec::<Sdf2dInstance>::new(BufferUsages::VERTEX);
                 buffer.set_label(Some("instanced_sdf2d_buffer"));
                 for &inst in &batch.instances {
@@ -470,7 +484,38 @@ fn queue_instanced_sdf2d_batches(
         return;
     };
     let draw_fn = draw_functions.read().id::<DrawInstancedSdf2d>();
-    for (view, camera, msaa, view_layers, tonemapping, dither, resolved_space) in &views {
+    queue_instanced_sdf2d_batches_with(
+        draw_fn,
+        &render_meshes,
+        &batches,
+        &mut transparent_phases,
+        &views,
+        |key, mesh| {
+            pipelines
+                .specialize(&pipeline_cache, &pipeline, key, &mesh.layout)
+                .ok()
+        },
+    );
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn queue_instanced_sdf2d_batches_with(
+    draw_fn: bevy::render::render_phase::DrawFunctionId,
+    render_meshes: &RenderAssets<RenderMesh>,
+    batches: &Query<(Entity, &MainEntity, &InstancedSdf2dBatch)>,
+    transparent_phases: &mut ViewSortedRenderPhases<Transparent2d>,
+    views: &Query<(
+        &ExtractedView,
+        &ExtractedCamera,
+        &Msaa,
+        Option<&RenderLayers>,
+        Option<&Tonemapping>,
+        Option<&DebandDither>,
+        Option<&ResolvedCompositingSpace>,
+    )>,
+    mut specialize: impl FnMut(InstancedSdf2dPipelineKey, &RenderMesh) -> Option<CachedRenderPipelineId>,
+) {
+    for (view, camera, msaa, view_layers, tonemapping, dither, resolved_space) in views {
         let Some(phase) = transparent_phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
@@ -494,31 +539,26 @@ fn queue_instanced_sdf2d_batches(
         }
         let key = InstancedSdf2dPipelineKey(mesh2d_key);
 
-        for (render_entity, main_entity, batch) in &batches {
+        for (render_entity, main_entity, batch) in batches {
             if batch.instances.is_empty() || !view_layers.intersects(&batch.layers) {
                 continue;
             }
             let Some(render_mesh) = render_meshes.get(batch.mesh.id()) else {
                 continue;
             };
-            let Ok(pipeline_id) =
-                pipelines.specialize(&pipeline_cache, &pipeline, key, &render_mesh.layout)
-            else {
+            let Some(pipeline_id) = specialize(key, render_mesh) else {
                 continue;
             };
-            phase.items.insert(
-                (render_entity, *main_entity),
-                Transparent2d {
-                    sort_key: FloatOrd(batch.sort_z),
-                    entity: (render_entity, *main_entity),
-                    pipeline: pipeline_id,
-                    draw_function: draw_fn,
-                    batch_range: 0..1,
-                    extra_index: bevy::render::render_phase::PhaseItemExtraIndex::None,
-                    extracted_index: usize::MAX,
-                    indexed: matches!(render_mesh.buffer_info, RenderMeshBufferInfo::Indexed { .. }),
-                },
-            );
+            phase.add_transient(Transparent2d {
+                sort_key: FloatOrd(batch.sort_z),
+                entity: (render_entity, *main_entity),
+                pipeline: pipeline_id,
+                draw_function: draw_fn,
+                batch_range: 0..1,
+                extra_index: bevy::render::render_phase::PhaseItemExtraIndex::None,
+                extracted_index: usize::MAX,
+                indexed: matches!(render_mesh.buffer_info, RenderMeshBufferInfo::Indexed { .. }),
+            });
         }
     }
 }

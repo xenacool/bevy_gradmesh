@@ -40,5 +40,7 @@ Screenshots for every example are packaged in a zip archive attached to each [Gi
 | `path_stroke_offset` | `expand_stroke` caps/joins/closed rings and `offset_polygons` concentric inflate, pinch-off deflate, and holed polygon offsetting |
 | `sdf_2d_patterns` | Screen-space (`px`) SDF widths, dashed segments/curves/polygons, 2D stripes/noise/hatch, `PathSegment::ArcTo`, and direct `stroke_to_mesh` |
 | `instanced_2d` | 1,200 heterogeneous 2D SDF shapes batched into a single GPU instanced draw call via `Sdf2dBatchRecorder` |
+| `instanced_2d_dynamic` | Dynamic 2D instanced SDF batches toggling `N -> 0 -> N` counts and despawn/respawn cycles through transient `Transparent2d` items |
+| `instanced_mesh_swap` | Persistent PBR `InstancedBatchData` and `StandaloneBatchData` entities swapping in-place between 32-byte `Shape` meshes and 48-byte `MeshData` meshes with `N -> 0 -> N` hide/show |
 
 Run any example with `cargo run --example <name>`. The examples listed under Features in [Getting Started](./getting-started.md) also run with `--no-default-features`.
