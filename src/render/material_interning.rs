@@ -171,30 +171,111 @@ impl GradMeshMaterialKey {
     }
 }
 
+/// Canonical quantized representation of an `f32` for `Eq`/`Hash` consistency.
+///
+/// Finite values within `[-1e12, 1e12]` snap to a `1e-4` grid so tiny floating-point
+/// noise (`~1e-5`) maps to the same bucket while preserving reflexivity, symmetry,
+/// transitivity, and `a == b => hash(a) == hash(b)`. Larger finite values (such as
+/// `f32::MAX` sentinel band heights) use canonical bit equality; `-0.0` normalizes to
+/// `0.0`; all `NaN` bit patterns map to a single bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum QuantizedF32 {
+    Grid(i64),
+    Large(u32),
+    PosInf,
+    NegInf,
+    NaN,
+}
+
+impl QuantizedF32 {
+    fn from_f32(v: f32) -> Self {
+        if v.is_nan() {
+            Self::NaN
+        } else if v.is_infinite() {
+            if v.is_sign_positive() {
+                Self::PosInf
+            } else {
+                Self::NegInf
+            }
+        } else if v.abs() <= 1e12 {
+            #[allow(clippy::cast_possible_truncation)]
+            let q = (f64::from(v) * 10_000.0).round() as i64;
+            Self::Grid(q)
+        } else {
+            Self::Large(v.to_bits())
+        }
+    }
+
+    fn vec4(v: Vec4) -> [Self; 4] {
+        [
+            Self::from_f32(v.x),
+            Self::from_f32(v.y),
+            Self::from_f32(v.z),
+            Self::from_f32(v.w),
+        ]
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct CanonicalAlphaMode(u8, Option<QuantizedF32>);
+
+impl CanonicalAlphaMode {
+    fn from_mode(mode: AlphaMode) -> Self {
+        match mode {
+            AlphaMode::Opaque => Self(0, None),
+            AlphaMode::Mask(c) => Self(1, Some(QuantizedF32::from_f32(c))),
+            AlphaMode::Blend => Self(2, None),
+            AlphaMode::Premultiplied => Self(3, None),
+            AlphaMode::AlphaToCoverage => Self(4, None),
+            AlphaMode::Add => Self(5, None),
+            AlphaMode::Multiply => Self(6, None),
+        }
+    }
+}
+
+impl GradMeshMaterialKey {
+    fn canonical(&self) -> (
+        [[QuantizedF32; 4]; 14],
+        QuantizedF32,
+        QuantizedF32,
+        CanonicalAlphaMode,
+        bool,
+        Option<Face>,
+    ) {
+        (
+            [
+                QuantizedF32::vec4(self.color),
+                QuantizedF32::vec4(self.secondary_color),
+                QuantizedF32::vec4(self.direction),
+                QuantizedF32::vec4(self.flags),
+                QuantizedF32::vec4(self.dash),
+                QuantizedF32::vec4(self.noise),
+                QuantizedF32::vec4(self.stripes),
+                QuantizedF32::vec4(self.stripes_amount),
+                QuantizedF32::vec4(self.rim),
+                QuantizedF32::vec4(self.bands[0]),
+                QuantizedF32::vec4(self.bands[1]),
+                QuantizedF32::vec4(self.bands[2]),
+                QuantizedF32::vec4(self.bands[3]),
+                QuantizedF32::vec4(self.band_heights),
+            ],
+            QuantizedF32::from_f32(self.perceptual_roughness),
+            QuantizedF32::from_f32(self.metallic),
+            CanonicalAlphaMode::from_mode(self.alpha_mode),
+            self.unlit,
+            self.cull_mode,
+        )
+    }
+
+    fn canonical_emissive(&self) -> [QuantizedF32; 4] {
+        QuantizedF32::vec4(self.emissive)
+    }
+}
+
 impl PartialEq for GradMeshMaterialKey {
     fn eq(&self, other: &Self) -> bool {
-        // Use approximate float comparison for uniform values
-        Self::approx_eq(&self.color, &other.color)
-            && Self::approx_eq(&self.secondary_color, &other.secondary_color)
-            && Self::approx_eq(&self.direction, &other.direction)
-            && Self::approx_eq(&self.flags, &other.flags)
-            && Self::approx_eq(&self.dash, &other.dash)
-            && Self::approx_eq(&self.noise, &other.noise)
-            && Self::approx_eq(&self.stripes, &other.stripes)
-            && Self::approx_eq(&self.stripes_amount, &other.stripes_amount)
-            && Self::approx_eq(&self.rim, &other.rim)
-            && self
-                .bands
-                .iter()
-                .zip(&other.bands)
-                .all(|(a, b)| Self::approx_eq(a, b))
-            && Self::approx_eq(&self.band_heights, &other.band_heights)
-            && (self.perceptual_roughness - other.perceptual_roughness).abs() < 1e-4
-            && (self.metallic - other.metallic).abs() < 1e-4
-            && Self::approx_eq(&self.emissive, &other.emissive)
-            && Self::alpha_mode_eq(self.alpha_mode, other.alpha_mode)
-            && self.unlit == other.unlit
-            && self.cull_mode == other.cull_mode
+        self.canonical() == other.canonical()
+            && self.canonical_emissive() == other.canonical_emissive()
     }
 }
 
@@ -202,69 +283,8 @@ impl Eq for GradMeshMaterialKey {}
 
 impl Hash for GradMeshMaterialKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Hash the bit patterns for consistent hashing
-        self.color.x.to_bits().hash(state);
-        self.color.y.to_bits().hash(state);
-        self.color.z.to_bits().hash(state);
-        self.color.w.to_bits().hash(state);
-        self.secondary_color.x.to_bits().hash(state);
-        self.secondary_color.y.to_bits().hash(state);
-        self.secondary_color.z.to_bits().hash(state);
-        self.secondary_color.w.to_bits().hash(state);
-        self.direction.x.to_bits().hash(state);
-        self.direction.y.to_bits().hash(state);
-        self.direction.z.to_bits().hash(state);
-        self.direction.w.to_bits().hash(state);
-        self.flags.x.to_bits().hash(state);
-        self.flags.y.to_bits().hash(state);
-        self.flags.z.to_bits().hash(state);
-        self.flags.w.to_bits().hash(state);
-        self.dash.x.to_bits().hash(state);
-        self.dash.y.to_bits().hash(state);
-        self.dash.z.to_bits().hash(state);
-        self.dash.w.to_bits().hash(state);
-        for v in [
-            &self.noise,
-            &self.stripes,
-            &self.stripes_amount,
-            &self.rim,
-            &self.emissive,
-        ]
-        .into_iter()
-        .chain(self.bands.iter())
-        .chain(std::iter::once(&self.band_heights))
-        {
-            v.x.to_bits().hash(state);
-            v.y.to_bits().hash(state);
-            v.z.to_bits().hash(state);
-            v.w.to_bits().hash(state);
-        }
-        self.perceptual_roughness.to_bits().hash(state);
-        self.metallic.to_bits().hash(state);
-        std::mem::discriminant(&self.alpha_mode).hash(state);
-        if let AlphaMode::Mask(cutoff) = self.alpha_mode {
-            cutoff.to_bits().hash(state);
-        }
-        self.unlit.hash(state);
-        self.cull_mode.hash(state);
-    }
-}
-
-impl GradMeshMaterialKey {
-    /// Approximate float comparison with a small epsilon for uniform values.
-    fn approx_eq(a: &Vec4, b: &Vec4) -> bool {
-        const EPSILON: f32 = 1e-4;
-        (a.x - b.x).abs() < EPSILON
-            && (a.y - b.y).abs() < EPSILON
-            && (a.z - b.z).abs() < EPSILON
-            && (a.w - b.w).abs() < EPSILON
-    }
-
-    fn alpha_mode_eq(a: AlphaMode, b: AlphaMode) -> bool {
-        match (a, b) {
-            (AlphaMode::Mask(ca), AlphaMode::Mask(cb)) => (ca - cb).abs() < 1e-4,
-            _ => a == b,
-        }
+        self.canonical().hash(state);
+        self.canonical_emissive().hash(state);
     }
 }
 
@@ -299,8 +319,6 @@ impl GradMeshMaterialKey {
 pub struct GradMeshMaterialPool {
     /// Cache of material keys to their asset handles.
     cache: HashMap<GradMeshMaterialKey, AssetId<GradMeshMaterial>>,
-    /// Materials keyed by the `Style` they were built from (bucketed by hash).
-    styles: HashMap<u64, Vec<(Style, AssetId<GradMeshMaterial>)>>,
     /// Entry count at which dead entries are swept out next.
     prune_at: usize,
     /// Total lookups performed.
@@ -312,6 +330,29 @@ pub struct GradMeshMaterialPool {
 }
 
 impl GradMeshMaterialPool {
+    fn get_or_insert_with(
+        &mut self,
+        key: GradMeshMaterialKey,
+        assets: &mut Assets<GradMeshMaterial>,
+        build: impl FnOnce() -> GradMeshMaterial,
+    ) -> Handle<GradMeshMaterial> {
+        self.total_lookups += 1;
+
+        if let Some(id) = self.cache.get(&key).copied() {
+            if let Some(handle) = assets.get_strong_handle(id) {
+                self.hits += 1;
+                return handle;
+            }
+            self.cache.remove(&key);
+        }
+
+        self.misses += 1;
+        let handle = assets.add(build());
+        self.cache.insert(key, handle.id());
+        self.prune_when_due(assets);
+        handle
+    }
+
     /// Find an existing material with these parameters, or create a new one.
     ///
     /// Returns the cached `Handle<GradMeshMaterial>`.
@@ -320,21 +361,7 @@ impl GradMeshMaterialPool {
         key: &GradMeshMaterialKey,
         assets: &mut Assets<GradMeshMaterial>,
     ) -> Handle<GradMeshMaterial> {
-        self.total_lookups += 1;
-
-        if let Some(id) = self.cache.get(key).copied() {
-            if let Some(handle) = assets.get_strong_handle(id) {
-                self.hits += 1;
-                return handle;
-            }
-            self.cache.remove(key);
-        }
-
-        self.misses += 1;
-        let handle = key.get_or_insert(assets);
-        self.cache.insert(key.clone(), handle.id());
-        self.prune_when_due(assets);
-        handle
+        self.get_or_insert_with(key.clone(), assets, || key.build())
     }
 
     /// Returns the shared material for `style`, building it on the first request.
@@ -346,24 +373,9 @@ impl GradMeshMaterialPool {
         style: &Style,
         assets: &mut Assets<GradMeshMaterial>,
     ) -> Handle<GradMeshMaterial> {
-        self.total_lookups += 1;
-        let bucket = self.styles.entry(style.cache_hash()).or_default();
-        // Entries whose asset was freed are dropped instead of returned dangling.
-        bucket.retain(|(_, id)| assets.contains(*id));
-        let found = bucket
-            .iter()
-            .find(|(s, _)| s == style)
-            .map(|(_, id)| *id)
-            .and_then(|id| assets.get_strong_handle(id));
-        if let Some(handle) = found {
-            self.hits += 1;
-            return handle;
-        }
-        self.misses += 1;
-        let handle = assets.add(style.build());
-        bucket.push((style.clone(), handle.id()));
-        self.prune_when_due(assets);
-        handle
+        let material = style.build();
+        let key = GradMeshMaterialKey::from_material(&material);
+        self.get_or_insert_with(key, assets, move || material)
     }
 
     /// Forgets every entry whose material has been freed. Lookups do this on
@@ -371,10 +383,6 @@ impl GradMeshMaterialPool {
     /// pool at a moment of your choosing.
     pub fn prune(&mut self, assets: &Assets<GradMeshMaterial>) {
         self.cache.retain(|_, id| assets.contains(*id));
-        for bucket in self.styles.values_mut() {
-            bucket.retain(|(_, id)| assets.contains(*id));
-        }
-        self.styles.retain(|_, bucket| !bucket.is_empty());
     }
 
     /// Sweeps dead entries once the pool has doubled since the last sweep, so
@@ -389,19 +397,13 @@ impl GradMeshMaterialPool {
     /// Returns the number of cached materials (some of which may have been
     /// freed since; [`GradMeshMaterialPool::prune`] forgets those).
     pub fn len(&self) -> usize {
-        self.cache.len() + self.styles.values().map(Vec::len).sum::<usize>()
+        self.cache.len()
     }
 
     /// Returns the number of pooled materials that still exist in `assets`,
     /// that is, that something holds a handle to.
     pub fn live_len(&self, assets: &Assets<GradMeshMaterial>) -> usize {
         self.cache.values().filter(|id| assets.contains(**id)).count()
-            + self
-                .styles
-                .values()
-                .flatten()
-                .filter(|(_, id)| assets.contains(*id))
-                .count()
     }
 
     /// Returns true if the pool is empty.
@@ -950,6 +952,97 @@ mod tests {
             let assets = app.world().resource::<Assets<GradMeshMaterial>>();
             assert!(!assets.get(&h_lit).unwrap().base.unlit);
             assert!(assets.get(&h_unlit).unwrap().base.unlit);
+        }
+
+        #[test]
+        fn pool_unifies_get_or_add_and_get_or_insert() {
+            let mut app = app();
+            let mut pool = GradMeshMaterialPool::default();
+            let style = Style::opaque(Color::srgb(0.25, 0.5, 0.75));
+            let key = GradMeshMaterialKey::from_material(&style.build());
+            let (h_style, h_key) = {
+                let mut assets = app.world_mut().resource_mut::<Assets<GradMeshMaterial>>();
+                (
+                    pool.get_or_add(&style, &mut assets),
+                    pool.get_or_insert(&key, &mut assets),
+                )
+            };
+            assert_eq!(h_style, h_key);
+            assert_eq!(pool.len(), 1);
+            assert_eq!(pool.hits(), 1);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod prop_eq_hash {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::hash_map::DefaultHasher;
+
+        fn hash_of(k: &GradMeshMaterialKey) -> u64 {
+            let mut h = DefaultHasher::new();
+            k.hash(&mut h);
+            h.finish()
+        }
+
+        fn arb_f32() -> BoxedStrategy<f32> {
+            prop_oneof![
+                -1000.0_f32..1000.0_f32,
+                Just(0.0_f32),
+                Just(-0.0_f32),
+                Just(1.0_f32),
+                Just(1.0_f32 + 1e-5),
+                Just(f32::MAX),
+                Just(f32::MIN),
+                Just(f32::INFINITY),
+                Just(f32::NEG_INFINITY),
+                Just(f32::NAN),
+            ]
+            .boxed()
+        }
+
+        fn arb_key() -> BoxedStrategy<GradMeshMaterialKey> {
+            (
+                arb_f32(),
+                arb_f32(),
+                arb_f32(),
+                arb_f32(),
+                prop::option::of(arb_f32()),
+            )
+                .prop_map(|(r, g, rough, bh, mask)| {
+                    let mut k =
+                        GradMeshMaterialKey::from_uniforms(&GradMeshUniformBuffer::default());
+                    k.color = Vec4::new(r, g, 0.0, 1.0);
+                    k.perceptual_roughness = rough;
+                    k.band_heights = Vec4::new(0.0, bh, f32::MAX, f32::MAX);
+                    if let Some(c) = mask {
+                        k.alpha_mode = AlphaMode::Mask(c);
+                    }
+                    k
+                })
+                .boxed()
+        }
+
+        proptest! {
+            #[test]
+            fn key_obeys_eq_and_hash_laws(
+                a in arb_key(),
+                b in arb_key(),
+                c in arb_key(),
+            ) {
+                // Reflexive
+                prop_assert_eq!(&a, &a);
+                // Symmetric
+                prop_assert_eq!(a == b, b == a);
+                // Transitive
+                if a == b && b == c {
+                    prop_assert_eq!(&a, &c);
+                }
+                // Hash consistency
+                if a == b {
+                    prop_assert_eq!(hash_of(&a), hash_of(&b));
+                }
+            }
         }
     }
 }

@@ -59,7 +59,6 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::batch::{InstanceProperties, InstanceTransform};
 use crate::culling::{self, AABB};
-use crate::lod::LodConfig;
 use crate::render_pipeline::{InstanceBuffer, InstancedStats, new_instance_buffer, upload_instances};
 
 // --- Extracted Batch Data ---
@@ -470,7 +469,6 @@ fn queue_standalone_batches(
     mut opaque_render_phases: ResMut<ViewBinnedRenderPhases<Opaque3d>>,
     views: Query<(&ExtractedView, &Msaa)>,
     mut stats: ResMut<InstancedStats>,
-    _lod_config: Option<Res<LodConfig>>,
 ) {
     let Some(standalone_pipeline) = standalone_pipeline else {
         return;
@@ -487,7 +485,6 @@ fn queue_standalone_batches(
             view.clip_from_view * bevy::math::Mat4::from(view.world_from_view.affine().inverse())
         });
         let frustum = culling::FrustumPlanes::from_view_projection(&clip_from_world);
-        let _camera_world_pos = view.world_from_view.translation();
 
         for (render_entity, &main_entity, batch_data) in &standalone_batches {
             if batch_data.instance_count == 0 {
@@ -513,13 +510,16 @@ fn queue_standalone_batches(
             };
 
             // Frustum culling
+            let instance_count = (batch_data.instance_count as usize).min(batch_data.transforms.len());
             let (visible_count, culled_count) = if let Some(ref mesh_aabb) = batch_data.mesh_aabb {
-                let transforms = parse_transforms(&batch_data);
-                let visible = culling::cull_instances(&frustum, mesh_aabb, &transforms);
-                let culled = batch_data.instance_count as usize - visible.len();
-                (visible.len(), culled)
+                let visible = culling::count_visible_instances(
+                    &frustum,
+                    mesh_aabb,
+                    &batch_data.transforms[..instance_count],
+                );
+                (visible, instance_count - visible)
             } else {
-                (batch_data.instance_count as usize, 0)
+                (instance_count, 0)
             };
 
             stats.total_instances_before_cull += batch_data.instance_count as usize;
@@ -556,21 +556,6 @@ fn queue_standalone_batches(
             );
         }
     }
-}
-
-/// Parse transform data from StandaloneBatchData.
-fn parse_transforms(batch_data: &StandaloneBatchData) -> Vec<culling::InstanceTransform> {
-    batch_data
-        .transforms
-        .iter()
-        .take(batch_data.instance_count as usize)
-        .map(|t| culling::InstanceTransform {
-            col0: [t.col0.x, t.col0.y, t.col0.z, t.col0.w],
-            col1: [t.col1.x, t.col1.y, t.col1.z, t.col1.w],
-            col2: [t.col2.x, t.col2.y, t.col2.z, t.col2.w],
-            col3: [t.col3.x, t.col3.y, t.col3.z, t.col3.w],
-        })
-        .collect()
 }
 
 // --- Plugin ---
@@ -611,6 +596,7 @@ impl Plugin for StandaloneRenderPlugin {
         }
 
         if crate::app_support::has_embedded_registry(app) {
+            crate::app_support::load_shared_shader_libraries(app);
             bevy::asset::embedded_asset!(app, "shader/standalone.wesl");
         }
         app.add_plugins(ExtractComponentPlugin::<StandaloneBatchData>::default());

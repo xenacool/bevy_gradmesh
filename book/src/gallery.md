@@ -21,7 +21,7 @@ Screenshots for every example are packaged in a zip archive attached to each [Gi
 | `immediate` | Per-frame animated particles, push/pop state stacking, billboarding, and line drawing |
 | `retained` | Persistent shapes updated each frame via handles without recreating entities |
 | `instanced` | 210 spheres rendered in a single GPU batch via `BatchRecorder` |
-| `lod_and_culling` | Distance-based `LodConfig` Bayer dither cross-fades, frustum culling, and live `InstancedStats` HUD |
+| `lod_and_culling` | Distance-based `LodConfig`, frustum culling, and live `InstancedStats` HUD |
 | `standalone` | Gradient shapes drawn without any PBR material or lights: one shader pipeline, one bind group |
 | `curves` | Bezier curves of every degree and a tapered 3D helix (`PolylineConfig::with_radii`) rendered as smooth tubes by the standalone pipeline |
 | `animated_curves_3d` | Animated 3D `bezier_curve` and `catmull_rom_3d` tubes rebuilt per frame alongside open and closed `polyline3d` tubes |

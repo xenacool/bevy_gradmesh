@@ -1,17 +1,13 @@
-//! Per-instance AABB frustum culling for the instanced render pipeline.
+//! Per-instance AABB frustum culling for the instanced render pipelines.
 //!
-//! Computes per-instance bounding boxes from transform data and tests them
-//! against camera frustum planes to filter out invisible instances before
-//! GPU upload, reducing bandwidth for large scenes.
-//!
-//! # Design
-//!
-//! 1. **AABB**: Simple axis-aligned bounding box (center + half_extents).
-//! 2. **FrustumPlanes**: 6 frustum planes extracted from the view-projection matrix.
-//! 3. **cull_instances()**: Tests each instance's AABB against all 6 planes,
-//!    returning a vector of visible instance indices.
+//! Wraps Bevy's [`Aabb`] and [`Frustum`] primitives so instanced batches reuse
+//! Bevy's frustum extraction and zero-allocation oriented-box intersection tests.
 
-use bevy::math::{Mat4, Vec3, Vec4Swizzles};
+use bevy::camera::primitives::{Aabb, Frustum, MeshAabb};
+use bevy::math::{Affine3A, Mat3A, Mat4, Vec3, Vec3A};
+use bevy::shape::{HalfSpace, ViewFrustum};
+
+use crate::batch::InstanceTransform;
 
 /// Axis-aligned bounding box defined by center and half-extents.
 #[derive(Debug, Clone, Copy)]
@@ -25,88 +21,53 @@ pub struct AABB {
 impl AABB {
     /// Create an AABB from min/max corners.
     pub fn from_min_max(min: Vec3, max: Vec3) -> Self {
-        let center = (min + max) * 0.5;
-        let half_extents = (max - min) * 0.5;
+        let aabb = Aabb::from_min_max(min, max);
+        Self {
+            center: aabb.center.into(),
+            half_extents: aabb.half_extents.into(),
+        }
+    }
+
+    /// Create an AABB from a mesh's vertex positions via Bevy's [`MeshAabb::get_aabb`].
+    pub fn from_mesh(mesh: &bevy::render::mesh::Mesh) -> Option<Self> {
+        let aabb = mesh.get_aabb()?;
+        Some(Self {
+            center: aabb.center.into(),
+            half_extents: aabb.half_extents.into(),
+        })
+    }
+
+    #[inline]
+    fn to_bevy(self) -> Aabb {
+        Aabb {
+            center: Vec3A::from(self.center),
+            half_extents: Vec3A::from(self.half_extents),
+        }
+    }
+
+    /// Transform this AABB by a matrix, returning a conservative enclosing AABB
+    /// without heap allocations.
+    pub fn transform(&self, matrix: &Mat4) -> Self {
+        let linear_abs = Mat3A::from_cols(
+            Vec3A::from_vec4(matrix.x_axis).abs(),
+            Vec3A::from_vec4(matrix.y_axis).abs(),
+            Vec3A::from_vec4(matrix.z_axis).abs(),
+        );
+        let center = matrix.transform_point3(self.center);
+        let half_extents: Vec3 = (linear_abs * Vec3A::from(self.half_extents)).into();
         Self {
             center,
             half_extents,
         }
     }
-
-    /// Create an AABB from a mesh's vertex positions.
-    pub fn from_mesh(mesh: &bevy::render::mesh::Mesh) -> Option<Self> {
-        use bevy::render::mesh::VertexAttributeValues;
-
-        let Ok(VertexAttributeValues::Float32x3(values)) =
-            mesh.try_attribute(bevy::render::mesh::Mesh::ATTRIBUTE_POSITION)
-        else {
-            return None;
-        };
-
-        if values.is_empty() {
-            return None;
-        }
-
-        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
-
-        for value in values {
-            let v = Vec3::new(value[0], value[1], value[2]);
-            min = Vec3::min(min, v);
-            max = Vec3::max(max, v);
-        }
-
-        Some(Self::from_min_max(min, max))
-    }
-
-    /// Transform this AABB by a matrix, returning a new AABB that encloses
-    /// the transformed box. This is a conservative approximation.
-    pub fn transform(&self, matrix: &Mat4) -> Self {
-        // Transform the 8 corners and compute the enclosing AABB
-        let corners = self.corners();
-        let transformed: Vec<Vec3> = corners
-            .map(|c| {
-                let p = matrix.mul_vec4(c.extend(1.0));
-                Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w)
-            })
-            .to_vec();
-
-        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
-        for v in &transformed {
-            min = Vec3::min(min, *v);
-            max = Vec3::max(max, *v);
-        }
-
-        Self::from_min_max(min, max)
-    }
-
-    /// Returns the 8 corner points of this AABB.
-    fn corners(&self) -> [Vec3; 8] {
-        let hx = self.half_extents.x;
-        let hy = self.half_extents.y;
-        let hz = self.half_extents.z;
-        let c = self.center;
-
-        [
-            Vec3::new(c.x - hx, c.y - hy, c.z - hz),
-            Vec3::new(c.x + hx, c.y - hy, c.z - hz),
-            Vec3::new(c.x + hx, c.y + hy, c.z - hz),
-            Vec3::new(c.x - hx, c.y + hy, c.z - hz),
-            Vec3::new(c.x - hx, c.y - hy, c.z + hz),
-            Vec3::new(c.x + hx, c.y - hy, c.z + hz),
-            Vec3::new(c.x + hx, c.y + hy, c.z + hz),
-            Vec3::new(c.x - hx, c.y + hy, c.z + hz),
-        ]
-    }
 }
 
-/// A single frustum plane: ax + by + cz + d >= 0 for points inside the frustum.
+/// A single frustum plane: `abc.dot(p) + d >= 0` for points inside the frustum.
 #[derive(Debug, Clone, Copy)]
 pub struct FrustumPlane {
-    /// Normal vector (a, b, c) and distance d stored as (a, b, c, d).
+    /// Unit normal vector pointing into the frustum.
     pub abc: Vec3,
-    /// Distance from origin.
+    /// Signed distance from origin.
     pub d: f32,
 }
 
@@ -118,174 +79,123 @@ impl FrustumPlane {
     }
 
     /// Test if an AABB is inside (or intersecting) this plane.
-    /// Returns true if the AABB has any point on the positive side of the plane.
     #[inline]
     pub fn contains_aabb(&self, aabb: &AABB) -> bool {
-        // Find the most negative point of the AABB relative to this plane
-        // If that point is still >= 0, the entire AABB is inside
-        let center = aabb.center;
-        let half = aabb.half_extents;
-
-        // The positive vertex: the AABB corner furthest along the plane normal.
-        // If even this corner is behind the plane, the whole box is outside.
-        let positive_point = Vec3::new(
-            if self.abc.x >= 0.0 {
-                center.x + half.x
-            } else {
-                center.x - half.x
-            },
-            if self.abc.y >= 0.0 {
-                center.y + half.y
-            } else {
-                center.y - half.y
-            },
-            if self.abc.z >= 0.0 {
-                center.z + half.z
-            } else {
-                center.z - half.z
-            },
-        );
-
-        self.contains_point(&positive_point)
+        let r = self.abc.abs().dot(aabb.half_extents);
+        self.abc.dot(aabb.center) + self.d + r >= 0.0
     }
 }
 
-/// Six frustum planes extracted from a view-projection matrix.
+/// Six frustum planes backed by Bevy's [`Frustum`].
 #[derive(Debug, Clone)]
 pub struct FrustumPlanes {
-    /// 6 planes: right, left, top, bottom, far, near.
+    frustum: Frustum,
+    /// Exposed plane normals and distances matching `frustum.half_spaces`.
     pub planes: [FrustumPlane; 6],
 }
 
 impl FrustumPlanes {
-    /// Extract frustum planes from a view-projection matrix (clip_from_world).
-    /// The matrix should be column-major (Bevy/Glam convention).
-    ///
-    /// Each plane is defined such that points inside the frustum satisfy:
-    /// abc.dot(point) + d >= 0
+    /// Extract frustum planes from a view-projection matrix (`clip_from_world`).
     pub fn from_view_projection(vp: &Mat4) -> Self {
-        let m = *vp;
-
-        // Extract planes from the view-projection matrix
-        // For Bevy's RH 0..1 depth projection, the planes are:
-        // Right:  M[3] + M[0]
-        // Left:   M[3] - M[0]
-        // Top:    M[3] + M[1]
-        // Bottom: M[3] - M[1]
-        // Far:    M[3] - M[2]
-        // Near:   M[2]
-        //
-        // However, the sign convention depends on the projection. We normalize
-        // Orient each plane toward a point inside the clip volume.
-
-        let center_clip = m.inverse().project_point3(Vec3::new(0.0, 0.0, 0.5));
-        // Gribb/Hartmann extraction needs the matrix *rows*; glam stores columns.
-        let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
-        let right = Self::extract_plane_inward(r3 - r0, center_clip);
-        let left = Self::extract_plane_inward(r3 + r0, center_clip);
-        let top = Self::extract_plane_inward(r3 - r1, center_clip);
-        let bottom = Self::extract_plane_inward(r3 + r1, center_clip);
-        let far = Self::extract_plane_inward(r3 - r2, center_clip);
-        let near = Self::extract_plane_inward(r2, center_clip);
-
-        Self {
-            planes: [right, left, top, bottom, far, near],
-        }
-    }
-
-    fn extract_plane_inward(v: bevy::math::Vec4, inside_point: Vec3) -> FrustumPlane {
-        let len = v.xyz().length();
-        if len > 0.0 {
-            let mut abc = v.xyz() / len;
-            let mut d = v.w / len;
-            if abc.dot(inside_point) + d < 0.0 {
-                abc = -abc;
-                d = -d;
-            }
-            FrustumPlane { abc, d }
-        } else {
-            // Degenerate plane (e.g. infinite far plane): accept everything.
-            FrustumPlane {
-                abc: Vec3::ZERO,
-                d: 1.0,
+        let mut frustum = Frustum(ViewFrustum::from_clip_from_world(vp));
+        // Orient any plane facing away from the clip center inward so both
+        // standard and reverse-Z projections work consistently.
+        let det = vp.determinant();
+        if det.is_finite() && det.abs() > 1e-12 {
+            let inside = vp.inverse().project_point3(Vec3::new(0.0, 0.0, 0.5));
+            let inside_a = Vec3A::from(inside);
+            for hs in &mut frustum.half_spaces {
+                let n = hs.normal();
+                if n.length_squared() > 0.0 && n.dot(inside_a) + hs.d() < 0.0 {
+                    *hs = HalfSpace::new(-hs.normal_d());
+                }
             }
         }
+        let planes = frustum.half_spaces.map(|hs| {
+            let v = hs.normal_d();
+            let len = v.truncate().length();
+            if len > 0.0 {
+                FrustumPlane {
+                    abc: v.truncate() / len,
+                    d: v.w / len,
+                }
+            } else {
+                FrustumPlane {
+                    abc: Vec3::ZERO,
+                    d: 1.0,
+                }
+            }
+        });
+        Self { frustum, planes }
     }
 
     /// Test if an AABB intersects the frustum (is inside all 6 planes).
     #[inline]
     pub fn contains_aabb(&self, aabb: &AABB) -> bool {
-        for plane in &self.planes {
-            if !plane.contains_aabb(aabb) {
-                return false;
-            }
-        }
-        true
+        self.planes.iter().all(|p| p.contains_aabb(aabb))
     }
 
     /// Test if a point is inside the frustum.
     #[inline]
     pub fn contains_point(&self, point: &Vec3) -> bool {
-        for plane in &self.planes {
-            if !plane.contains_point(point) {
-                return false;
-            }
-        }
-        true
+        self.planes.iter().all(|p| p.contains_point(point))
+    }
+
+    #[inline]
+    fn intersects_instance(&self, base_aabb: &Aabb, transform: &InstanceTransform) -> bool {
+        let affine = Affine3A::from_cols(
+            Vec3A::from_vec4(transform.col0),
+            Vec3A::from_vec4(transform.col1),
+            Vec3A::from_vec4(transform.col2),
+            Vec3A::from_vec4(transform.col3),
+        );
+        self.frustum.intersects_obb(base_aabb, &affine, true, true)
     }
 }
 
-/// Per-instance transform for culling (matches InstanceTransform in batch.rs).
-#[derive(Debug, Clone, Copy)]
-pub struct InstanceTransform {
-    /// Column-major 4x4 transform matrix stored as 4 Vec4 columns.
-    pub col0: [f32; 4],
-    pub col1: [f32; 4],
-    pub col2: [f32; 4],
-    pub col3: [f32; 4],
-}
-
-impl InstanceTransform {
-    /// Convert to a Bevy Mat4.
-    pub fn to_mat4(&self) -> Mat4 {
-        Mat4::from_cols(
-            bevy::math::Vec4::from(self.col0),
-            bevy::math::Vec4::from(self.col1),
-            bevy::math::Vec4::from(self.col2),
-            bevy::math::Vec4::from(self.col3),
-        )
-    }
+/// Count how many instances intersect `frustum` without allocating.
+pub fn count_visible_instances(
+    frustum: &FrustumPlanes,
+    base_aabb: &AABB,
+    transforms: &[InstanceTransform],
+) -> usize {
+    let aabb = base_aabb.to_bevy();
+    transforms
+        .iter()
+        .filter(|t| frustum.intersects_instance(&aabb, t))
+        .count()
 }
 
 /// Cull instances against a frustum, returning indices of visible instances.
-///
-/// Given a base mesh AABB (in local space) and per-instance transforms,
-/// computes the world-space AABB for each instance and tests it against
-/// the frustum planes.
-///
-/// Returns a vector of indices for instances that are visible.
 pub fn cull_instances(
     frustum: &FrustumPlanes,
     base_aabb: &AABB,
     transforms: &[InstanceTransform],
 ) -> Vec<u32> {
+    let aabb = base_aabb.to_bevy();
     let mut visible = Vec::with_capacity(transforms.len());
-
     for (i, transform) in transforms.iter().enumerate() {
-        let mat = transform.to_mat4();
-        let world_aabb = base_aabb.transform(&mat);
-
-        if frustum.contains_aabb(&world_aabb) {
+        if frustum.intersects_instance(&aabb, transform) {
             visible.push(i as u32);
         }
     }
-
     visible
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::math::{Quat, proj};
+
+    fn perspective_vp(fov: f32, aspect: f32, near: f32, far: f32, cam_z: f32) -> Mat4 {
+        let proj = proj::perspective(fov, aspect, near, far);
+        let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -cam_z));
+        proj * view
+    }
+
+    fn trs(x: f32, y: f32, z: f32) -> InstanceTransform {
+        InstanceTransform::from_trs(Vec3::new(x, y, z), Quat::IDENTITY, Vec3::ONE)
+    }
 
     #[test]
     fn aabb_from_min_max() {
@@ -295,164 +205,79 @@ mod tests {
     }
 
     #[test]
-    fn aabb_transform_identity() {
+    fn aabb_transform_identity_and_translation() {
         let aabb = AABB::from_min_max(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
-        let transformed = aabb.transform(&Mat4::IDENTITY);
-        assert!((transformed.center - aabb.center).length() < 1e-5);
-        assert!((transformed.half_extents - aabb.half_extents).length() < 1e-5);
+        let id = aabb.transform(&Mat4::IDENTITY);
+        assert!((id.center - aabb.center).length() < 1e-5);
+        assert!((id.half_extents - aabb.half_extents).length() < 1e-5);
+
+        let moved = aabb.transform(&Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)));
+        assert!((moved.center - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-5);
+        assert!((moved.half_extents - Vec3::new(1.0, 1.0, 1.0)).length() < 1e-5);
     }
 
     #[test]
-    fn aabb_transform_translation() {
-        let aabb = AABB::from_min_max(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
-        let mat = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
-        let transformed = aabb.transform(&mat);
-        assert!((transformed.center - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-5);
-        assert!((transformed.half_extents - Vec3::new(1.0, 1.0, 1.0)).length() < 1e-5);
-    }
-
-    #[test]
-    fn frustum_plane_contains_point() {
-        // Simple plane: z >= -10 (points with z > -10 are inside)
-        let plane = FrustumPlane {
-            abc: Vec3::new(0.0, 0.0, 1.0),
-            d: 10.0,
-        };
-        assert!(plane.contains_point(&Vec3::new(0.0, 0.0, 0.0)));
-        assert!(plane.contains_point(&Vec3::new(0.0, 0.0, -9.0)));
-        assert!(!plane.contains_point(&Vec3::new(0.0, 0.0, -11.0)));
-    }
-
-    #[test]
-    fn frustum_plane_contains_aabb() {
+    fn frustum_plane_contains_point_and_aabb() {
         let plane = FrustumPlane {
             abc: Vec3::new(0.0, 0.0, 1.0),
             d: 5.0,
         };
-        // AABB centered at origin with half_extents 1.0
-        let aabb = AABB::from_min_max(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
-        assert!(plane.contains_aabb(&aabb));
+        assert!(plane.contains_point(&Vec3::ZERO));
+        assert!(plane.contains_point(&Vec3::new(0.0, 0.0, -4.0)));
+        assert!(!plane.contains_point(&Vec3::new(0.0, 0.0, -6.0)));
 
-        // AABB entirely outside the plane
+        let inside = AABB::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0));
+        assert!(plane.contains_aabb(&inside));
+
         let outside = AABB::from_min_max(Vec3::new(-1.0, -1.0, -10.0), Vec3::new(1.0, 1.0, -6.0));
         assert!(!plane.contains_aabb(&outside));
     }
 
     #[test]
-    fn frustum_planes_from_perspective() {
-        // Build a simple view-projection matrix: camera at (0,0,5) looking at origin
-        // Using a standard right-handed 0..1 depth perspective matrix.
-        let fov: f32 = 1.0;
-        let aspect = 16.0 / 9.0;
-        let near = 0.1;
-        let far = 100.0;
-        let f = 1.0 / (fov * 0.5).tan();
-        // Standard perspective matrix (not infinite reverse Z)
-        let nfar = near - far;
-        let proj = Mat4::from_cols(
-            bevy::math::Vec4::new(f / aspect, 0.0, 0.0, 0.0),
-            bevy::math::Vec4::new(0.0, f, 0.0, 0.0),
-            bevy::math::Vec4::new(0.0, 0.0, far / nfar, -1.0),
-            bevy::math::Vec4::new(0.0, 0.0, near * far / nfar, 0.0),
-        );
-        // Camera at (0,0,5) looking toward -Z (toward origin)
-        let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0));
-        let vp = proj * view;
+    fn frustum_planes_from_perspective_and_infinite_reverse_z() {
+        let vp = perspective_vp(1.0, 16.0 / 9.0, 0.1, 100.0, 5.0);
         let frustum = FrustumPlanes::from_view_projection(&vp);
-
-        // Origin should be inside the frustum
         assert!(frustum.contains_point(&Vec3::ZERO));
+        assert!(!frustum.contains_point(&Vec3::new(0.0, 0.0, 10.0)));
+
+        let rev_proj = proj::perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1);
+        let rev_vp = rev_proj * Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0));
+        let rev_frustum = FrustumPlanes::from_view_projection(&rev_vp);
+        assert!(rev_frustum.contains_point(&Vec3::ZERO));
+        assert!(!rev_frustum.contains_point(&Vec3::new(0.0, 0.0, 10.0)));
     }
 
     #[test]
-    fn cull_instances_all_visible() {
-        let fov: f32 = 1.0;
-        let near = 0.1;
-        let far = 100.0;
-        let f = 1.0 / (fov * 0.5).tan();
-        let nfar = near - far;
-        let proj = Mat4::from_cols(
-            bevy::math::Vec4::new(f, 0.0, 0.0, 0.0),
-            bevy::math::Vec4::new(0.0, f, 0.0, 0.0),
-            bevy::math::Vec4::new(0.0, 0.0, far / nfar, -1.0),
-            bevy::math::Vec4::new(0.0, 0.0, near * far / nfar, 0.0),
-        );
-        let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0));
-        let vp = proj * view;
-        let frustum = FrustumPlanes::from_view_projection(&vp);
-
-        let base_aabb = AABB::from_min_max(Vec3::new(-0.1, -0.1, -0.1), Vec3::new(0.1, 0.1, 0.1));
-
-        // 3 instances near origin, all should be visible
+    fn cull_and_count_agree_across_projections() {
+        let base_aabb = AABB::from_min_max(Vec3::splat(-0.2), Vec3::splat(0.2));
         let transforms = vec![
-            InstanceTransform {
-                col0: [1.0, 0.0, 0.0, 0.0],
-                col1: [0.0, 1.0, 0.0, 0.0],
-                col2: [0.0, 0.0, 1.0, 0.0],
-                col3: [0.0, 0.0, 0.0, 1.0],
-            },
-            InstanceTransform {
-                col0: [1.0, 0.0, 0.0, 0.0],
-                col1: [0.0, 1.0, 0.0, 0.0],
-                col2: [0.0, 0.0, 1.0, 0.0],
-                col3: [1.0, 0.0, 0.0, 1.0],
-            },
-            InstanceTransform {
-                col0: [1.0, 0.0, 0.0, 0.0],
-                col1: [0.0, 1.0, 0.0, 0.0],
-                col2: [0.0, 0.0, 1.0, 0.0],
-                col3: [-1.0, 0.0, 0.0, 1.0],
-            },
+            trs(0.0, 0.0, 0.0),
+            trs(1.0, 0.0, 0.0),
+            trs(-1.0, 0.0, 0.0),
+            trs(50.0, 0.0, 0.0),
+            trs(0.0, 0.0, 20.0), // behind camera
         ];
 
-        let visible = cull_instances(&frustum, &base_aabb, &transforms);
-        assert_eq!(visible.len(), 3);
-    }
-
-    #[test]
-    fn cull_instances_some_culled() {
-        let fov: f32 = 0.5;
-        let near = 0.1;
-        let far = 100.0;
-        let f = 1.0 / (fov * 0.5).tan();
-        let nfar = near - far;
-        let proj = Mat4::from_cols(
-            bevy::math::Vec4::new(f, 0.0, 0.0, 0.0),
-            bevy::math::Vec4::new(0.0, f, 0.0, 0.0),
-            bevy::math::Vec4::new(0.0, 0.0, far / nfar, -1.0),
-            bevy::math::Vec4::new(0.0, 0.0, near * far / nfar, 0.0),
-        );
-        let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0));
-        let vp = proj * view;
-        let frustum = FrustumPlanes::from_view_projection(&vp);
-
-        let base_aabb = AABB::from_min_max(Vec3::new(-0.1, -0.1, -0.1), Vec3::new(0.1, 0.1, 0.1));
-
-        // One instance at origin (visible), one far to the side (culled)
-        let transforms = vec![
-            InstanceTransform {
-                col0: [1.0, 0.0, 0.0, 0.0],
-                col1: [0.0, 1.0, 0.0, 0.0],
-                col2: [0.0, 0.0, 1.0, 0.0],
-                col3: [0.0, 0.0, 0.0, 1.0],
-            },
-            InstanceTransform {
-                col0: [1.0, 0.0, 0.0, 0.0],
-                col1: [0.0, 1.0, 0.0, 0.0],
-                col2: [0.0, 0.0, 1.0, 0.0],
-                col3: [50.0, 0.0, 0.0, 1.0],
-            },
-        ];
-
-        let visible = cull_instances(&frustum, &base_aabb, &transforms);
-        assert!(visible.len() >= 1); // At least the origin instance should be visible
+        for vp in [
+            perspective_vp(1.0, 1.0, 0.1, 100.0, 5.0),
+            proj::perspective_infinite_reverse(1.0, 1.0, 0.1)
+                * Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)),
+            proj::orthographic(-5.0, 5.0, -5.0, 5.0, 0.1, 100.0)
+                * Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)),
+        ] {
+            let frustum = FrustumPlanes::from_view_projection(&vp);
+            let visible = cull_instances(&frustum, &base_aabb, &transforms);
+            let count = count_visible_instances(&frustum, &base_aabb, &transforms);
+            assert_eq!(visible.len(), count);
+            assert_eq!(visible, vec![0, 1, 2]);
+        }
     }
 
     #[test]
     fn cull_instances_empty() {
         let frustum = FrustumPlanes::from_view_projection(&Mat4::IDENTITY);
         let base_aabb = AABB::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let visible = cull_instances(&frustum, &base_aabb, &[]);
-        assert!(visible.is_empty());
+        assert!(cull_instances(&frustum, &base_aabb, &[]).is_empty());
+        assert_eq!(count_visible_instances(&frustum, &base_aabb, &[]), 0);
     }
 }

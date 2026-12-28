@@ -76,16 +76,16 @@ mod tests {
         assert_eq!(Style::opaque(Color::WHITE).space, MixSpace::Oklab);
         let g = Style::dual_directional_up(Color::BLACK, Color::WHITE);
         assert_eq!(g.space, MixSpace::Oklab);
-        assert_eq!(g.build().extension.uniforms.flags.w, 0.0);
+        assert_eq!(g.build_uniforms().flags.w, 0.0);
     }
 
     #[test]
     fn build_encodes_mix_space() {
         for space in MixSpace::ALL {
-            let m = Style::dual_radial(Color::BLACK, Color::WHITE)
+            let u = Style::dual_radial(Color::BLACK, Color::WHITE)
                 .with_mix_space(space)
-                .build();
-            assert_eq!(m.extension.uniforms.flags.w, space.gpu_code());
+                .build_uniforms();
+            assert_eq!(u.flags.w, space.gpu_code());
         }
     }
 
@@ -145,7 +145,6 @@ mod tests {
         assert_ne!(a, a.clone().with_metallic(0.6));
         assert_ne!(a, a.clone().with_dash(Dash::fixed(4, 0.2)));
         assert_eq!(Dash::fixed(4, 0.2), Dash::fixed(4, 0.2));
-        assert_eq!(a.cache_hash(), a.clone().cache_hash());
         assert_eq!(
             crate::appearance::AppearanceSnapshot::color_pulse(1.0, 0.5),
             crate::appearance::AppearanceSnapshot::color_pulse(1.0, 0.5)
@@ -167,6 +166,7 @@ mod tests {
         assert_eq!(Style::shaded(lit, f32::NAN).color.to_linear(), light);
     }
 
+    #[cfg(feature = "pbr")]
     #[test]
     fn pbr_fields_reach_the_material_and_blend() {
         let rough = Style::opaque(Color::WHITE);
@@ -198,9 +198,9 @@ mod tests {
     fn direction_space_is_encoded_and_documented_default_is_world() {
         let world = Style::dual_directional(Color::BLACK, Color::WHITE, Vec3::Z);
         assert_eq!(world.direction_space, DirectionSpace::World);
-        assert_eq!(world.build().extension.uniforms.direction.w, 0.0);
+        assert_eq!(world.build_uniforms().direction.w, 0.0);
         let local = world.with_direction_space(DirectionSpace::Local);
-        let u = local.build().extension.uniforms;
+        let u = local.build_uniforms();
         assert_eq!(u.direction.w, 1.0);
         assert_eq!(
             (u.direction.x, u.direction.y, u.direction.z),
@@ -223,9 +223,9 @@ mod tests {
             .with_stripes(Vec3::X, 2.5, 0.2);
         assert_eq!(default_style.pattern_space, DirectionSpace::Local);
         let u_local = default_style.build_uniforms();
-        assert_eq!(u_local.noise.as_array(), [4.0, 0.35, 0.0, 0.0]);
-        assert_eq!(u_local.stripes.as_array(), [1.0, 0.0, 0.0, 2.5]);
-        assert_eq!(u_local.stripes_amount.as_array(), [0.2, 0.0, 0.0, 0.0]);
+        assert_eq!(u_local.noise.to_array(), [4.0, 0.35, 0.0, 0.0]);
+        assert_eq!(u_local.stripes.to_array(), [1.0, 0.0, 0.0, 2.5]);
+        assert_eq!(u_local.stripes_amount.to_array(), [0.2, 0.0, 0.0, 0.0]);
 
         // World pattern space packs into `noise.z == 1.0` regardless of builder call order
         // and works for noise-only, stripes-only, and combined styles.
@@ -235,18 +235,16 @@ mod tests {
             .with_stripes(Vec3::X, 2.5, 0.2)
             .with_noise(4.0, 0.35);
         assert_eq!(world_after, world_before);
-        assert_eq!(world_after.cache_hash(), world_before.cache_hash());
         assert_ne!(world_after, default_style);
-        assert_ne!(world_after.cache_hash(), default_style.cache_hash());
 
         let u_world = world_after.build_uniforms();
-        assert_eq!(u_world.noise.as_array(), [4.0, 0.35, 1.0, 0.0]);
+        assert_eq!(u_world.noise.to_array(), [4.0, 0.35, 1.0, 0.0]);
 
         // Stripes-only with DirectionSpace::World still sets `noise.z == 1.0` while `noise.y == 0.0`.
         let stripes_world = Style::opaque(Color::WHITE)
             .with_stripes(Vec3::Y, 3.0, 0.5)
             .with_pattern_space(DirectionSpace::World);
-        assert_eq!(stripes_world.build_uniforms().noise.as_array(), [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(stripes_world.build_uniforms().noise.to_array(), [0.0, 0.0, 1.0, 0.0]);
 
         #[cfg(feature = "pbr")]
         {
@@ -254,7 +252,7 @@ mod tests {
 
             assert_eq!(default_style.build().extension.uniforms.noise, u_local.noise);
             assert_eq!(world_after.build().extension.uniforms.noise, u_world.noise);
-            assert_eq!(stripes_world.build().extension.uniforms.noise.as_array(), [0.0, 0.0, 1.0, 0.0]);
+            assert_eq!(stripes_world.build().extension.uniforms.noise.to_array(), [0.0, 0.0, 1.0, 0.0]);
 
             // Material key & pool round-trip separates Local vs World and deduplicates equal World styles.
             let key_local = GradMeshMaterialKey::from_uniforms(&u_local);
@@ -285,11 +283,16 @@ mod tests {
         assert_eq!(s.secondary_color.unwrap().alpha(), 0.5);
         assert!(s.is_translucent());
         assert!(!s.casts_shadows());
-        let m = s.build();
-        assert_eq!(m.base.alpha_mode, AlphaMode::Blend);
-        assert_eq!(m.extension.uniforms.color.w, 0.5);
-        assert_eq!(m.extension.uniforms.secondary_color.w, 0.5);
-        assert_eq!(m.extension.uniforms.flags.y, 1.0);
+        let u = s.build_uniforms();
+        assert_eq!(u.color.w, 0.5);
+        assert_eq!(u.secondary_color.w, 0.5);
+        assert_eq!(u.flags.y, 1.0);
+        #[cfg(feature = "pbr")]
+        {
+            let m = s.build();
+            assert_eq!(m.base.alpha_mode, AlphaMode::Blend);
+            assert_eq!(m.extension.uniforms.color.w, 0.5);
+        }
 
         // Alpha multiplies and lerp fades it.
         let faded = s.clone().with_alpha(0.5);
@@ -305,7 +308,7 @@ mod tests {
         // Single-colour opaque styles switch to the transparent blend mode.
         let single = Style::opaque(Color::WHITE).with_alpha(0.4);
         assert_eq!(single.blend_mode, BlendMode::Transparent);
-        assert!((single.build().extension.uniforms.color.w - 0.4).abs() < 1e-6);
+        assert!((single.build_uniforms().color.w - 0.4).abs() < 1e-6);
         assert_eq!(
             Style::opaque(Color::WHITE).with_alpha(1.0).blend_mode,
             BlendMode::Opaque
@@ -313,6 +316,7 @@ mod tests {
         assert!(Style::opaque(Color::WHITE).casts_shadows());
     }
 
+    #[cfg(feature = "pbr")]
     #[test]
     fn pool_shares_materials_between_equal_styles() {
         use crate::material_interning::GradMeshMaterialPool;
@@ -371,13 +375,13 @@ mod height_band_tests {
     fn uniforms_carry_the_bands() {
         let u = terrain().build_uniforms();
         assert_eq!(u.flags.x, 3.0);
-        assert_eq!(u.band_heights.as_array(), [0.0, 1.0, 2.0, f32::MAX]);
+        assert_eq!(u.band_heights.to_array(), [0.0, 1.0, 2.0, f32::MAX]);
         let rock = ROCK.to_linear();
-        assert_eq!(u.bands[1].as_array(), [rock.red, rock.green, rock.blue, rock.alpha]);
+        assert_eq!(u.bands[1].to_array(), [rock.red, rock.green, rock.blue, rock.alpha]);
         // Other styles leave the band slots empty and the mode code alone.
         let single = Style::opaque(ROCK).build_uniforms();
         assert_eq!(single.flags.x, 0.0);
-        assert_eq!(single.band_heights.as_array(), [0.0; 4]);
+        assert_eq!(single.band_heights.to_array(), [0.0; 4]);
     }
 
     #[cfg(feature = "pbr")]
@@ -397,8 +401,7 @@ mod height_band_tests {
         let a = terrain();
         let b = Style::opaque(Color::WHITE).with_height_bands(&[(0.0, GRASS), (1.5, ROCK), (2.0, SNOW)]);
         assert_ne!(a, b);
-        assert_ne!(a.cache_hash(), b.cache_hash());
-        assert_eq!(a.cache_hash(), terrain().cache_hash());
+        assert_ne!(a.build_uniforms().band_heights, b.build_uniforms().band_heights);
     }
 
     #[test]
@@ -750,20 +753,20 @@ mod proptest_tests {
     }
 
     #[test]
-    fn cache_hash_distinguishes_emissive_unlit_and_cull_mode() {
+    fn style_distinguishes_emissive_unlit_and_cull_mode() {
         use bevy::render::render_resource::Face;
 
         let base = Style::opaque(Color::srgb(0.3, 0.4, 0.5));
         let e1 = base.clone().with_emissive(LinearRgba::rgb(1.0, 0.0, 0.0));
         let e2 = base.clone().with_emissive(LinearRgba::rgb(0.0, 1.0, 0.0));
-        assert_ne!(e1.cache_hash(), e2.cache_hash());
-        assert_ne!(base.cache_hash(), e1.cache_hash());
+        assert_ne!(e1, e2);
+        assert_ne!(base, e1);
 
         let unlit = base.clone().with_unlit(true);
-        assert_ne!(base.cache_hash(), unlit.cache_hash());
+        assert_ne!(base, unlit);
 
         let culled = base.clone().with_cull_mode(Some(Face::Back));
-        assert_ne!(base.cache_hash(), culled.cache_hash());
+        assert_ne!(base, culled);
 
         // Lerp follows nearer endpoint for discrete unlit and cull_mode.
         assert!(!base.lerp(&unlit, 0.25).unlit);
@@ -816,16 +819,16 @@ mod proptest_tests {
 
         let r = Style::radial_ramp(&stops);
         assert_eq!(r.build_uniforms().flags.x, 5.0);
-        assert_ne!(s.cache_hash(), r.cache_hash());
+        assert_ne!(s, r);
     }
 
     #[test]
-    fn relief_strength_packs_hashes_and_lerps() {
+    fn relief_strength_packs_and_lerps() {
         let a = Style::opaque(Color::WHITE).with_noise(4.0, 0.2);
         let b = a.clone().with_relief_strength(0.8);
         assert_eq!(a.build_uniforms().stripes_amount.y, 0.0);
         assert!((b.build_uniforms().stripes_amount.y - 0.8).abs() < 1e-6);
-        assert_ne!(a.cache_hash(), b.cache_hash());
+        assert_ne!(a, b);
         assert!((a.lerp(&b, 0.5).relief_strength - 0.4).abs() < 1e-6);
     }
 }

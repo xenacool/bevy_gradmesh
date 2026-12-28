@@ -17,8 +17,9 @@ Cargo.lock
 lcov.info
 tarpaulin-report.html
 
-# Project-specific directories
+# Project-specific directories and release archives
 screenshots/
+screenshots-*.zip
 reference/
 frames/
 

@@ -45,11 +45,14 @@
 //! The screenshot will only be taken when `DSD_SCREENSHOT=1` is set in the environment.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::tasks::IoTaskPool;
 use bevy::time::TimeUpdateStrategy;
 
 /// Plugin that adds automatic screenshot capture when `DSD_SCREENSHOT` is set.
@@ -137,7 +140,7 @@ impl Plugin for AutoScreenshotPlugin {
             .insert_resource(AnimationConfig {
                 total_frames: self.animation_frames.unwrap_or(0),
                 captured: 0,
-                saved: 0,
+                saved: Arc::new(AtomicU32::new(0)),
             });
 
         // Add title overlay if configured
@@ -177,13 +180,14 @@ const ANIMATION_FPS: f32 = 30.0;
 struct AnimationConfig {
     total_frames: u32,
     captured: u32,
-    saved: u32,
+    saved: Arc<AtomicU32>,
 }
 
 /// Captures one frame per app tick once the scene has had `WaitFrames` frames to settle.
 ///
 /// Captures are not gated on the previous one finishing: a screenshot takes several frames to
-/// read back from the GPU, and each frame has its own file, so completion order is irrelevant.
+/// read back from the GPU, and each frame writes asynchronously as uncompressed `.ppm` on
+/// `IoTaskPool` so animation capture never stalls on debug-mode PNG compression.
 fn capture_animation_frames(
     mut config: ResMut<AnimationConfig>,
     filename: Res<AutoScreenshotFilename>,
@@ -200,17 +204,46 @@ fn capture_animation_frames(
     }
     let index = config.captured;
     config.captured += 1;
-    let path = animation_frame_path(&filename.0, index).display().to_string();
-    info!("Capturing animation frame {}/{} -> {}", index + 1, config.total_frames, path);
+    let path = animation_frame_path(&filename.0, index);
+    let saved = Arc::clone(&config.saved);
+    info!(
+        "Capturing animation frame {}/{} -> {}",
+        index + 1,
+        config.total_frames,
+        path.display()
+    );
     commands
         .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(path))
-        .observe(|_trigger: On<ScreenshotCaptured>, mut config: ResMut<AnimationConfig>| {
-            config.saved += 1;
+        .observe(move |trigger: On<ScreenshotCaptured>| {
+            let img = trigger.event().image.clone();
+            let path = path.clone();
+            let saved = Arc::clone(&saved);
+            IoTaskPool::get()
+                .spawn(async move {
+                    match img.try_into_dynamic() {
+                        Ok(dyn_img) => {
+                            let rgb = dyn_img.to_rgb8();
+                            let header = format!("P6\n{} {}\n255\n", rgb.width(), rgb.height());
+                            let raw = rgb.as_raw();
+                            let mut out = Vec::with_capacity(header.len() + raw.len());
+                            out.extend_from_slice(header.as_bytes());
+                            out.extend_from_slice(raw);
+                            if let Err(e) = std::fs::write(&path, out) {
+                                error!("Cannot save animation frame {}: {e}", path.display());
+                            }
+                        }
+                        Err(e) => error!(
+                            "Cannot convert animation frame {}: {e}",
+                            path.display()
+                        ),
+                    }
+                    saved.fetch_add(1, Ordering::Release);
+                })
+                .detach();
         });
 }
 
-/// Path of the PNG for animation frame `index`, in a `frames/` subdirectory next to the base
+/// Path of the PPM for animation frame `index`, in a `frames/` subdirectory next to the base
 /// filename. The directory is gitignored so intermediate frames never reach the repository.
 fn animation_frame_path(base: &str, index: u32) -> PathBuf {
     let path = PathBuf::from(base);
@@ -219,7 +252,7 @@ fn animation_frame_path(base: &str, index: u32) -> PathBuf {
         .unwrap_or_else(|| std::ffi::OsStr::new("frame"));
     let dir = path.parent().unwrap_or(".".as_ref());
     dir.join("frames")
-        .join(format!("{}_frame_{:04}.png", stem.to_string_lossy(), index))
+        .join(format!("{}_frame_{:04}.ppm", stem.to_string_lossy(), index))
 }
 
 /// Exit once every frame has been captured and written to disk.
@@ -227,7 +260,9 @@ fn quit_after_animation_saved(
     config: Res<AnimationConfig>,
     mut app_exit: bevy::ecs::message::MessageWriter<AppExit>,
 ) {
-    if config.captured >= config.total_frames && config.saved >= config.captured {
+    if config.captured >= config.total_frames
+        && config.saved.load(Ordering::Acquire) >= config.captured
+    {
         info!("All {} animation frames saved. Exiting.", config.captured);
         app_exit.write(AppExit::Success);
     }

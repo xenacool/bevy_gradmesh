@@ -1,13 +1,13 @@
 [package]
 name = "bevy_gradmesh"
-version = "0.4.5"
+version = "0.4.6"
 authors = ["Jessica Collins (https://github.com/xenacool)"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Procedural shapes, mesh generation and gradient materials for Bevy"
 repository = "https://github.com/xenacool/bevy_gradmesh"
 readme = "README.md"
-exclude = ["screenshots/", "reference/", "target/", "Cargo.lock", "Makefile", "book/", "scripts/"]
+exclude = ["screenshots/", "screenshots-*.zip", "frames/", "reference/", "target/", "Cargo.lock", "Makefile", "book/", "scripts/"]
 
 [profile.release]
 opt-level = "z"

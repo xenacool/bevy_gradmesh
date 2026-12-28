@@ -1,5 +1,5 @@
 use super::triangulate::*;
-use super::{MeshData, SMOOTH_COS, WHITE};
+use super::{MeshBuilder, SMOOTH_COS, WHITE};
 use bevy::color::{Color, ColorToComponents};
 use bevy::math::{Mat3, Quat, Vec2, Vec3};
 use bevy::mesh::{Indices, VertexAttributeValues};
@@ -34,7 +34,7 @@ pub(crate) fn ribbon_2d_mesh(
     }
     let n = pts.len();
     if n < 2 {
-        return MeshData::default().into_mesh(false);
+        return MeshBuilder::default().into_mesh(false);
     }
 
     let limit = if miter_limit.is_finite() {
@@ -87,7 +87,7 @@ pub(crate) fn ribbon_2d_mesh(
         offsets.push(bisector * (half_w / denom));
     }
 
-    let mut data = MeshData::default();
+    let mut data = MeshBuilder::default();
     let vert_rings = if closed { n + 1 } else { n };
     for ring in 0..vert_rings {
         let i = ring % n;
@@ -115,7 +115,7 @@ pub(crate) fn ribbon_2d_mesh(
 // --- Polygon / extruded polygon ---
 
 fn empty_mesh() -> Mesh {
-    MeshData::default().into_mesh(false)
+    MeshBuilder::default().into_mesh(false)
 }
 
 /// Builds a flat (`depth <= 0`) or extruded polygon, optionally with holes.
@@ -152,9 +152,9 @@ pub(crate) fn polygon_mesh(
     let cap_uv = |p: Vec2| (p - lo) / extent;
 
     let depth = if depth.is_nan() { 0.0 } else { depth.max(0.0) };
-    let mut data = MeshData::default();
+    let mut data = MeshBuilder::default();
 
-    let add_cap = |data: &mut MeshData, loops: &[Vec<Vec2>], z: f32, up: bool| {
+    let add_cap = |data: &mut MeshBuilder, loops: &[Vec<Vec2>], z: f32, up: bool| {
         let hole_refs: Vec<&[Vec2]> = loops[1..].iter().map(Vec::as_slice).collect();
         let tri = triangulate_with_holes(&loops[0], &hole_refs);
         let normal = if up { Vec3::Z } else { Vec3::NEG_Z };
@@ -235,7 +235,7 @@ pub(crate) fn polygon_mesh(
             travelled += lengths[i];
             let (na, nb) = (ring.vertex_normal(i, i), ring.vertex_normal(j, i));
             for pi in 0..profile.len() - 1 {
-                let vertex = |level: usize, k: usize, normal: Vec2, u: f32, data: &mut MeshData| {
+                let vertex = |level: usize, k: usize, normal: Vec2, u: f32, data: &mut MeshBuilder| {
                     let p = &profile[level];
                     let xy = offsets[level][k];
                     let nrm = Vec3::new(normal.x * p.nxy, normal.y * p.nxy, p.nz).normalize_or_zero();
@@ -303,8 +303,8 @@ pub(crate) fn lathe_mesh(profile: &[Vec2], segments: u32) -> Mesh {
     }
     let total = lengths[n - 1].max(1e-6);
 
-    let mut data = MeshData::default();
-    let ring = |data: &mut MeshData, k: usize, edge: usize| -> Vec<u32> {
+    let mut data = MeshBuilder::default();
+    let ring = |data: &mut MeshBuilder, k: usize, edge: usize| -> Vec<u32> {
         let nrm = vertex_normal(k, edge);
         (0..=segments)
             .map(|s| {
@@ -414,11 +414,11 @@ pub(crate) fn polyline_2d_mesh(points: &[Vec2], thickness: f32, closed: bool) ->
     }
     let total = lengths[edges].max(1e-6);
 
-    let mut data = MeshData::default();
+    let mut data = MeshBuilder::default();
     for i in 0..edges {
         let j = (i + 1) % n;
         let (u0, u1) = (lengths[i] / total, lengths[i + 1] / total);
-        let v = |p: Vec2, u: f32, v: f32, data: &mut MeshData| {
+        let v = |p: Vec2, u: f32, v: f32, data: &mut MeshBuilder| {
             data.push(Vec3::new(p.x, p.y, 0.0), Vec3::Z, Vec2::new(u, v), WHITE)
         };
         let l0 = v(left[i], u0, 1.0, &mut data);
@@ -432,12 +432,15 @@ pub(crate) fn polyline_2d_mesh(points: &[Vec2], thickness: f32, closed: bool) ->
 }
 
 /// Samples a Bézier curve of any degree (De Casteljau) into `segments + 1` points.
-pub(crate) fn bezier_2d_points(control_points: &[Vec2], segments: u32) -> Vec<Vec2> {
+pub(crate) fn de_casteljau_points<V>(control_points: &[V], segments: u32) -> Vec<V>
+where
+    V: Copy + bevy::math::VectorSpace<Scalar = f32>,
+{
     if control_points.len() < 2 {
         return Vec::new();
     }
     let segments = segments.max(1);
-    let mut scratch = vec![Vec2::ZERO; control_points.len()];
+    let mut scratch = control_points.to_vec();
     (0..=segments)
         .map(|i| {
             let t = i as f32 / segments as f32;
@@ -450,6 +453,11 @@ pub(crate) fn bezier_2d_points(control_points: &[Vec2], segments: u32) -> Vec<Ve
             scratch[0]
         })
         .collect()
+}
+
+/// Samples a 2D Bézier curve of any degree (De Casteljau) into `segments + 1` points.
+pub(crate) fn bezier_2d_points(control_points: &[Vec2], segments: u32) -> Vec<Vec2> {
+    de_casteljau_points(control_points, segments)
 }
 
 // --- Compound merge ---
@@ -473,21 +481,21 @@ pub(crate) fn merge_meshes(parts: &[(Mesh, Transform, Option<Color>)]) -> Mesh {
 pub(crate) fn merge_meshes_with_spans(
     parts: &[(Mesh, Transform, Option<Color>)],
     coplanar_epsilon: Option<f32>,
-) -> (Mesh, Vec<crate::shape::PartSpan>) {
+) -> (Mesh, Vec<super::PartSpan>) {
     let any_colors = parts.iter().any(|(m, _, tint)| {
         tint.is_some() || m.attribute(Mesh::ATTRIBUTE_COLOR).is_some()
     });
-    let mut data = MeshData::default();
+    let mut data = MeshBuilder::default();
     let mut spans = Vec::with_capacity(parts.len());
 
     for (mesh, transform, tint) in parts {
         let start_v = data.positions.len();
         let start_i = data.indices.len();
         let Some(positions) = read_f32x3(mesh, Mesh::ATTRIBUTE_POSITION) else {
-            spans.push(crate::shape::PartSpan {
+            spans.push(super::PartSpan {
                 vertices: start_v..start_v,
                 indices: start_i..start_i,
-                bounds: crate::shape::ShapeBounds::default(),
+                bounds: super::ShapeBounds::default(),
             });
             continue;
         };
@@ -536,8 +544,8 @@ pub(crate) fn merge_meshes_with_spans(
         }
         let end_v = data.positions.len();
         let end_i = data.indices.len();
-        let bounds = crate::shape::ShapeBounds::from_points(data.positions[start_v..end_v].iter().copied());
-        spans.push(crate::shape::PartSpan {
+        let bounds = super::ShapeBounds::from_points(data.positions[start_v..end_v].iter().copied());
+        spans.push(super::PartSpan {
             vertices: start_v..end_v,
             indices: start_i..end_i,
             bounds,
@@ -554,8 +562,8 @@ pub(crate) fn merge_meshes_with_spans(
 }
 
 fn separate_coplanar_data(
-    data: &mut MeshData,
-    spans: &mut [crate::shape::PartSpan],
+    data: &mut MeshBuilder,
+    spans: &mut [super::PartSpan],
     eps: f32,
 ) {
     struct TriInfo {
@@ -633,7 +641,7 @@ fn separate_coplanar_data(
 
     for span in spans.iter_mut() {
         span.bounds =
-            crate::shape::ShapeBounds::from_points(data.positions[span.vertices.clone()].iter().copied());
+            super::ShapeBounds::from_points(data.positions[span.vertices.clone()].iter().copied());
     }
 }
 

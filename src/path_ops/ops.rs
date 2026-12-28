@@ -352,18 +352,4 @@ fn clean_ring(raw: Contour, expect_ccw: bool) -> Option<Vec<Vec2>> {
     Some(pts)
 }
 
-pub(super) fn ring_signed_area(ring: &[Vec2]) -> f32 {
-    if ring.len() < 3 {
-        return 0.0;
-    }
-    let n = ring.len();
-    let mut sum = 0.0_f64;
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        sum += f64::from(a.x) * f64::from(b.y) - f64::from(b.x) * f64::from(a.y);
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let area = (sum * 0.5) as f32;
-    area
-}
+pub(super) use crate::geometry::signed_area as ring_signed_area;

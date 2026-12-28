@@ -169,6 +169,36 @@ pub(crate) mod app_support {
         app.world().contains_resource::<EmbeddedAssetRegistry>()
     }
 
+    #[derive(bevy::ecs::prelude::Resource)]
+    struct SharedShaderLibrariesLoaded;
+
+    /// Embeds and permanently loads the shared `.wesl` library modules so all
+    /// entry-point shaders can import `bevy_gradmesh::shader::{color, dash, blend, sdf_common}`.
+    pub(crate) fn load_shared_shader_libraries(app: &mut App) {
+        if !has_embedded_registry(app)
+            || !app.world().contains_resource::<AssetServer>()
+            || !app
+                .world()
+                .contains_resource::<Assets<bevy::prelude::Shader>>()
+            || app.world().contains_resource::<SharedShaderLibrariesLoaded>()
+        {
+            return;
+        }
+        app.insert_resource(SharedShaderLibrariesLoaded);
+        macro_rules! load_lib {
+            ($path:literal) => {{
+                bevy::asset::embedded_asset!(app, $path);
+                let handle: bevy::asset::Handle<bevy::prelude::Shader> =
+                    bevy::asset::load_embedded_asset!(app, $path);
+                std::mem::forget(handle);
+            }};
+        }
+        load_lib!("shader/color.wesl");
+        load_lib!("shader/dash.wesl");
+        load_lib!("shader/blend.wesl");
+        load_lib!("shader/sdf_common.wesl");
+    }
+
     #[cfg(feature = "pbr")]
     pub(crate) fn instanced_shader_path() -> bevy::asset::AssetPath<'static> {
         bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!("shader/instanced.wesl"))
@@ -176,6 +206,7 @@ pub(crate) mod app_support {
     }
 
     pub(crate) fn embed_instanced_sdf2d_shader(app: &mut App) {
+        load_shared_shader_libraries(app);
         bevy::asset::embedded_asset!(app, "shader/instanced_sdf2d.wesl");
     }
 

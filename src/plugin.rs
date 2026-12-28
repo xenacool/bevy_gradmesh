@@ -425,6 +425,7 @@ impl Plugin for GradMeshPlugin {
 
             if crate::app_support::has_render_app(app) {
                 if crate::app_support::has_embedded_registry(app) {
+                    crate::app_support::load_shared_shader_libraries(app);
                     bevy::asset::embedded_asset!(app, "shader/gradmesh.wesl");
                     bevy::asset::embedded_asset!(app, "shader/instanced.wesl");
                 }

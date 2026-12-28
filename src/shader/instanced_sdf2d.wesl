@@ -6,6 +6,12 @@
 // offsets for full WebGL2 downlevel compatibility.
 
 import bevy_sprite_render::mesh2d::view_bindings::view;
+import bevy_gradmesh::shader::{
+    color::{TAU, mix_colors, srgb_to_linear},
+    sdf_common::{
+        arc_inside_distance, sd_ellipse, sd_regular_polygon, sd_rounded_rect, sd_star, wrap_to,
+    },
+};
 
 @if(TONEMAP_IN_SHADER)
 import bevy_core_pipeline::tonemapping;
@@ -13,9 +19,6 @@ import bevy_core_pipeline::tonemapping;
 import bevy_render::color_operations::linear_to_srgb;
 @if(OKLAB_OUTPUT)
 import bevy_render::color_operations::linear_rgb_to_oklab;
-
-const PI: f32 = 3.14159265359;
-const TAU: f32 = 6.28318530718;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -65,112 +68,6 @@ fn vertex(in: VertexInput) -> VertexOutput {
     out.dash = in.i_dash;
     out.params = in.i_params;
     return out;
-}
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lo = c / 12.92;
-    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(hi, lo, c <= vec3<f32>(0.04045));
-}
-
-fn oklab_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let lms_in = vec3<f32>(
-        c.x + 0.3963377774 * c.y + 0.2158037573 * c.z,
-        c.x - 0.1055613458 * c.y - 0.0638541728 * c.z,
-        c.x - 0.0894841775 * c.y - 1.2914855480 * c.z,
-    );
-    let lms_cubed = lms_in * lms_in * lms_in;
-    return vec3<f32>(
-        4.0767416621 * lms_cubed.x - 3.3077115913 * lms_cubed.y + 0.2309699292 * lms_cubed.z,
-        -1.2684380046 * lms_cubed.x + 2.6097574011 * lms_cubed.y - 0.3413193965 * lms_cubed.z,
-        -0.0041960863 * lms_cubed.x - 0.7034186147 * lms_cubed.y + 1.7076147010 * lms_cubed.z,
-    );
-}
-
-fn linear_to_oklab(c: vec3<f32>) -> vec3<f32> {
-    let lms_in = vec3<f32>(
-        0.4122214708 * c.x + 0.5363325363 * c.y + 0.0514459929 * c.z,
-        0.2119034982 * c.x + 0.6806995451 * c.y + 0.1073969566 * c.z,
-        0.0883024619 * c.x + 0.2817188376 * c.y + 0.6299787005 * c.z,
-    );
-    let lms_cbrt = pow(lms_in, vec3<f32>(1.0 / 3.0));
-    return vec3<f32>(
-        0.2104542553 * lms_cbrt.x + 0.7936177850 * lms_cbrt.y - 0.0040720468 * lms_cbrt.z,
-        1.9779984951 * lms_cbrt.x - 2.4285922050 * lms_cbrt.y + 0.4505937099 * lms_cbrt.z,
-        0.0259040371 * lms_cbrt.x + 0.7827717662 * lms_cbrt.y - 0.8086757660 * lms_cbrt.z,
-    );
-}
-
-fn oklab_mix(c1: vec3<f32>, c2: vec3<f32>, t: f32) -> vec3<f32> {
-    return oklab_to_linear(mix(linear_to_oklab(c1), linear_to_oklab(c2), t));
-}
-
-fn mix_colors(a_srgb: vec3<f32>, b_srgb: vec3<f32>, t: f32, space_code: f32) -> vec3<f32> {
-    let space = i32(round(space_code));
-    if (space == 3) {
-        return srgb_to_linear(mix(a_srgb, b_srgb, t));
-    }
-    let a = srgb_to_linear(a_srgb);
-    let b = srgb_to_linear(b_srgb);
-    if (space == 2) {
-        return mix(a, b, t);
-    }
-    return oklab_mix(a, b, t);
-}
-
-fn wrap_to(x: f32, period: f32) -> f32 {
-    return x - period * floor(x / period);
-}
-
-fn sd_rounded_rect(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
-    let r = min(radius, min(half_size.x, half_size.y));
-    let q = abs(p) - half_size + vec2<f32>(r, r);
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-fn sd_ellipse(p: vec2<f32>, radii: vec2<f32>) -> f32 {
-    let k0 = length(p / radii);
-    let k1 = length(p / (radii * radii));
-    if (k1 < 0.000001) {
-        return -min(radii.x, radii.y);
-    }
-    return k0 * (k0 - 1.0) / k1;
-}
-
-fn sd_regular_polygon(p: vec2<f32>, radius: f32, sides: f32) -> f32 {
-    let sector = TAU / sides;
-    let angle = atan2(p.x, p.y);
-    let fold = wrap_to(angle, sector) - 0.5 * sector;
-    let q = length(p) * vec2<f32>(cos(fold), abs(sin(fold)));
-    let apothem = radius * cos(PI / sides);
-    let half_edge = radius * sin(PI / sides);
-    let dx = q.x - apothem;
-    let dy = max(q.y - half_edge, 0.0);
-    return length(vec2<f32>(dx, dy)) * select(1.0, -1.0, dx < 0.0);
-}
-
-fn sd_star(p: vec2<f32>, outer: f32, ratio: f32, points: f32) -> f32 {
-    let sector = TAU / points;
-    let angle = atan2(p.x, p.y);
-    let fold = abs(wrap_to(angle + 0.5 * sector, sector) - 0.5 * sector);
-    let q = length(p) * vec2<f32>(cos(fold), sin(fold));
-    let tip = vec2<f32>(outer, 0.0);
-    let notch = outer * ratio * vec2<f32>(cos(0.5 * sector), sin(0.5 * sector));
-    let edge = notch - tip;
-    let w = q - tip;
-    let t = clamp(dot(w, edge) / max(dot(edge, edge), 0.000001), 0.0, 1.0);
-    let dist = length(w - edge * t);
-    let side = edge.x * w.y - edge.y * w.x;
-    return select(dist, -dist, side > 0.0);
-}
-
-fn arc_inside_distance(p: vec2<f32>, start: f32, span: f32) -> f32 {
-    var delta = atan2(p.y, p.x) - start;
-    delta = delta - TAU * floor(delta / TAU);
-    if (delta > 0.5 * (span + TAU)) {
-        delta = delta - TAU;
-    }
-    return min(delta, span - delta) * length(p);
 }
 
 @fragment

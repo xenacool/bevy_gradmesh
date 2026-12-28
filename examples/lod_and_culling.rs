@@ -1,10 +1,9 @@
-//! Distance-based LOD, Bayer dither cross-fade, frustum culling, and live `InstancedStats`.
+//! Distance-based LOD configuration, frustum culling, and live `InstancedStats`.
 //!
 //! A field of batched spheres and capsules stretches deep into the scene while the camera
-//! glides forward, backward, and pans sideways so instances continuously cross `LodConfig`
-//! thresholds and move in and out of the camera frustum. The HUD displays live telemetry from
-//! `Res<InstancedStats>`: visible vs culled instances, draw calls, triangles, LOD distribution,
-//! and active dither transitions.
+//! glides forward, backward, and pans sideways so instances continuously move in and out of
+//! the camera frustum. The HUD displays live telemetry from `Res<InstancedStats>`: visible
+//! vs culled instances, draw calls, triangles, and LOD distribution.
 //!
 //! Run with: `cargo run --example lod_and_culling`
 
@@ -45,7 +44,7 @@ pub fn run(app: &mut App) {
         AutoScreenshotPlugin::new("screenshot_lod_and_culling.png")
             .animation(4.0)
             .with_title("LOD & Frustum Culling")
-            .with_description("Distance-based LOD cross-fade, frustum culling, and InstancedStats")
+            .with_description("Distance-based LOD thresholds, frustum culling, and InstancedStats")
             .wait_frames(20),
     )
     .insert_resource(ClearColor(Color::srgb(0.06, 0.08, 0.12)))

@@ -1,20 +1,8 @@
 use super::*;
-use bevy::math::{Vec2, Vec3};
+use bevy::math::{FloatExt, Vec2, Vec3};
 
 pub(super) fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
-    a * (1.0 - t) + b * t
-}
-
-pub(super) fn lerp_vec2(a: Vec2, b: Vec2, t: f32) -> Vec2 {
-    Vec2::new(lerp_f32(a.x, b.x, t), lerp_f32(a.y, b.y, t))
-}
-
-pub(super) fn lerp_vec3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
-    Vec3::new(
-        lerp_f32(a.x, b.x, t),
-        lerp_f32(a.y, b.y, t),
-        lerp_f32(a.z, b.z, t),
-    )
+    a.lerp(b, t)
 }
 
 /// Picks one of two values based on a step function at `t == 0.5`.
@@ -52,13 +40,10 @@ pub(super) fn lerp_points<P: Copy>(a: &[P], b: &[P], t: f32, f: fn(P, P, f32) ->
 type Rgba = [f32; 4];
 
 pub(super) fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    std::array::from_fn(|i| lerp_f32(a[i], b[i], t))
+    std::array::from_fn(|i| a[i].lerp(b[i], t))
 }
 
-pub(super) fn signed_area(p: &[Vec2]) -> f32 {
-    let n = p.len();
-    (0..n).map(|i| p[i].perp_dot(p[(i + 1) % n])).sum::<f32>() * 0.5
-}
+pub(super) use crate::geometry::signed_area;
 
 /// Describes `n` points on a closed ring of `m <= n` vertices as
 /// `(vertex, fraction towards the next vertex)`. Every original vertex is kept;
@@ -119,8 +104,8 @@ impl RingMorph {
         let b_pts = Self::orient(b, reverse_b);
         let sa = ring_samples(a, n);
         let mut sb = ring_samples(&b_pts, n);
-        let pa = sample_ring(a, &sa, lerp_vec2);
-        let pb = sample_ring(&b_pts, &sb, lerp_vec2);
+        let pa = sample_ring(a, &sa, Vec2::lerp);
+        let pb = sample_ring(&b_pts, &sb, Vec2::lerp);
         let cost = |shift: usize| -> f32 {
             (0..n)
                 .map(|k| pa[k].distance_squared(pb[(k + shift) % n]))
@@ -154,7 +139,6 @@ impl RingMorph {
 /// per-vertex colours (a missing colour list counts as white). `None` when a
 /// ring has fewer than three vertices or a colour list does not match its
 /// vertices.
-
 pub(super) fn morph_rings(
     a: &[Vec2],
     ca: Option<&[Rgba]>,
@@ -163,7 +147,7 @@ pub(super) fn morph_rings(
     t: f32,
 ) -> Option<(Vec<Vec2>, Option<Vec<Rgba>>)> {
     let morph = RingMorph::new(a, b)?;
-    let vertices = morph.blend(a, b, t, lerp_vec2);
+    let vertices = morph.blend(a, b, t, Vec2::lerp);
     let colors = if ca.is_none() && cb.is_none() {
         None
     } else {
@@ -181,7 +165,7 @@ pub(super) fn morph_rings(
 /// growing both to the larger count (see [`RingMorph`]).
 fn lerp_rings(a: &[Vec2], b: &[Vec2], t: f32) -> Option<Vec<Vec2>> {
     if a.len() == b.len() {
-        lerp_points(a, b, t, lerp_vec2)
+        lerp_points(a, b, t, Vec2::lerp)
     } else {
         morph_rings(a, None, b, None, t).map(|(v, _)| v)
     }
@@ -196,7 +180,7 @@ impl ShapeKind {
         Some(match (self, other) {
             (K::Sphere { radius: a }, K::Sphere { radius: b }) => K::Sphere { radius: l(a, b) },
             (K::Ellipsoid { size: a }, K::Ellipsoid { size: b }) => K::Ellipsoid {
-                size: lerp_vec3(*a, *b, t),
+                size: Vec3::lerp(*a, *b, t),
             },
             (
                 K::Cuboid {
@@ -208,7 +192,7 @@ impl ShapeKind {
                     roundness: r2,
                 },
             ) => K::Cuboid {
-                size: lerp_vec3(*s1, *s2, t),
+                size: Vec3::lerp(*s1, *s2, t),
                 roundness: l(r1, r2),
             },
             (
@@ -221,7 +205,7 @@ impl ShapeKind {
                     thickness: t2,
                 },
             ) => K::BoxFrame {
-                size: lerp_vec3(*s1, *s2, t),
+                size: Vec3::lerp(*s1, *s2, t),
                 thickness: l(t1, t2),
             },
             (
@@ -340,7 +324,7 @@ impl ShapeKind {
                 roundness: l(o1, o2),
             },
             (K::Rectangle { size: a }, K::Rectangle { size: b }) => K::Rectangle {
-                size: lerp_vec2(*a, *b, t),
+                size: Vec2::lerp(*a, *b, t),
             },
             (
                 K::RectangleRim {
@@ -352,7 +336,7 @@ impl ShapeKind {
                     rim_width: w2,
                 },
             ) => K::RectangleRim {
-                size: lerp_vec2(*s1, *s2, t),
+                size: Vec2::lerp(*s1, *s2, t),
                 rim_width: l(w1, w2),
             },
             (K::Disc { radius: a }, K::Disc { radius: b }) => K::Disc { radius: l(a, b) },
@@ -399,7 +383,7 @@ impl ShapeKind {
                 rim_width: l(w1, w2),
             },
             (K::Ellipse { radius: a }, K::Ellipse { radius: b }) => K::Ellipse {
-                radius: lerp_vec2(*a, *b, t),
+                radius: Vec2::lerp(*a, *b, t),
             },
             (
                 K::EllipseRim {
@@ -411,7 +395,7 @@ impl ShapeKind {
                     rim_width: w2,
                 },
             ) => K::EllipseRim {
-                radius: lerp_vec2(*r1, *r2, t),
+                radius: Vec2::lerp(*r1, *r2, t),
                 rim_width: l(w1, w2),
             },
             (
@@ -438,7 +422,7 @@ impl ShapeKind {
                     colors: c2,
                 },
             ) => K::ArbitraryPolygon {
-                vertices: lerp_points(v1, v2, t, lerp_vec2)?,
+                vertices: lerp_points(v1, v2, t, Vec2::lerp)?,
                 colors: match (c1, c2) {
                     (Some(a), Some(b)) if a.len() == b.len() => Some(
                         a.iter()
@@ -463,7 +447,7 @@ impl ShapeKind {
                     segments: s2,
                 },
             ) => K::Polyline3D {
-                points: lerp_points(p1, p2, t, lerp_vec3)?,
+                points: lerp_points(p1, p2, t, Vec3::lerp)?,
                 thickness: l(k1, k2),
                 closed: pick(t, *c1, *c2),
                 segments: pick(t, *s1, *s2),
@@ -480,7 +464,7 @@ impl ShapeKind {
                     segments: s2,
                 },
             ) => K::BezierCurve {
-                control_points: lerp_points(p1, p2, t, lerp_vec3)?,
+                control_points: lerp_points(p1, p2, t, Vec3::lerp)?,
                 thickness: l(k1, k2),
                 segments: pick(t, *s1, *s2),
             },
@@ -569,7 +553,7 @@ impl ShapeKind {
                 let (outer, colors) = if o1.len() != o2.len() {
                     morph_rings(o1, c1.as_deref(), o2, c2.as_deref(), t)?
                 } else {
-                    (lerp_points(o1, o2, t, lerp_vec2)?, {
+                    (lerp_points(o1, o2, t, Vec2::lerp)?, {
                         // When vertex counts match, blend colors directly.
                         // If only one side has colors, treat the missing side as white,
                         // consistent with `morph_rings` behavior for different counts.
@@ -608,7 +592,7 @@ impl ShapeKind {
                     segments: s2,
                 },
             ) => K::Lathe {
-                profile: lerp_points(p1, p2, t, lerp_vec2)?,
+                profile: lerp_points(p1, p2, t, Vec2::lerp)?,
                 segments: pick(t, *s1, *s2),
             },
             (
@@ -625,7 +609,7 @@ impl ShapeKind {
                     segments: s2,
                 },
             ) => K::Polyline2D {
-                points: lerp_points(p1, p2, t, lerp_vec2)?,
+                points: lerp_points(p1, p2, t, Vec2::lerp)?,
                 thickness: l(t1, t2),
                 closed: pick(t, *c1, *c2),
                 segments: pick(t, *s1, *s2),
@@ -642,7 +626,7 @@ impl ShapeKind {
                     segments: s2,
                 },
             ) => K::Bezier2D {
-                control_points: lerp_points(p1, p2, t, lerp_vec2)?,
+                control_points: lerp_points(p1, p2, t, Vec2::lerp)?,
                 thickness: l(t1, t2),
                 segments: pick(t, *s1, *s2),
             },

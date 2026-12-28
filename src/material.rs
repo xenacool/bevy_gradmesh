@@ -15,36 +15,10 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 #[cfg(feature = "pbr")]
 use crate::mix_space::MixSpace;
 
-/// 16-byte aligned vec4 for GPU uniform buffers.
+/// 16-byte aligned 4-component vector used in GPU uniform buffers.
 ///
-/// `encase` requires uniform struct fields to have stride >= 16 bytes,
-/// so `[f32; 4]` cannot be used directly with `#[uniform()]`. This named-field
-/// struct derives `ShaderType`, which ensures each instance is exactly 16 bytes
-/// with proper alignment.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Reflect, ShaderType)]
-pub struct Vec4 {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub w: f32,
-}
-
-impl Vec4 {
-    pub const fn new(x: f32, y: f32, z: f32, w: f32) -> Self {
-        Self { x, y, z, w }
-    }
-    pub const fn as_array(&self) -> [f32; 4] {
-        [self.x, self.y, self.z, self.w]
-    }
-    pub const fn from_array(arr: [f32; 4]) -> Self {
-        Self {
-            x: arr[0],
-            y: arr[1],
-            z: arr[2],
-            w: arr[3],
-        }
-    }
-}
+/// Alias for [`bevy::math::Vec4`], which implements `ShaderType` and `Reflect`.
+pub type Vec4 = bevy::math::Vec4;
 
 /// Shader uniform data for the GradMesh material extension.
 ///

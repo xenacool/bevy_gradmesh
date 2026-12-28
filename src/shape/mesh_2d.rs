@@ -1,28 +1,26 @@
 use super::*;
+use bevy::shape::{Circle, Ellipse, Rectangle};
 use bevy::math::{Vec2, Vec3};
+use bevy::mesh::{MeshBuilder, Meshable, VertexAttributeValues};
 use bevy::render::mesh::{Mesh, PrimitiveTopology};
 use bevy_asset::RenderAssetUsages;
 use std::f32::consts::PI;
 
 // --- 2D Mesh builders ---
 
+/// Converts Bevy's top-down 2D primitive UVs (`v = 0` at `+Y`) into bottom-up UVs
+/// (`v = 0` at `-Y`, `v = 1` at `+Y`) so 2D directional gradients align with `+Y`.
+fn flip_uv_y(mut mesh: Mesh) -> Mesh {
+    if let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        for uv in uvs {
+            uv[1] = 1.0 - uv[1];
+        }
+    }
+    mesh
+}
+
 pub(super) fn build_rectangle(size: Vec2, _detail: ShapeDetail) -> Mesh {
-    let (hx, hy) = (size.x / 2.0, size.y / 2.0);
-    let vertices = vec![
-        Vec3::new(-hx, -hy, 0.0),
-        Vec3::new(hx, -hy, 0.0),
-        Vec3::new(hx, hy, 0.0),
-        Vec3::new(-hx, hy, 0.0),
-    ];
-    let normals = vec![Vec3::Z; 4];
-    let uvs = vec![
-        Vec2::new(0.0, 0.0),
-        Vec2::new(1.0, 0.0),
-        Vec2::new(1.0, 1.0),
-        Vec2::new(0.0, 1.0),
-    ];
-    let indices = vec![0, 1, 2, 0, 2, 3];
-    build_mesh(vertices, normals, uvs, indices)
+    flip_uv_y(Rectangle::new(size.x, size.y).mesh().build())
 }
 
 pub(super) fn build_rectangle_rim(size: Vec2, rim_width: f32, _detail: ShapeDetail) -> Mesh {
@@ -67,67 +65,56 @@ pub(super) fn build_rectangle_rim(size: Vec2, rim_width: f32, _detail: ShapeDeta
 }
 
 pub(super) fn build_disc(radius: f32, detail: ShapeDetail) -> Mesh {
+    flip_uv_y(Circle::new(radius).mesh().resolution(detail.segments()).build())
+}
+
+fn build_planar_ring(
+    outer_radius: f32,
+    inner_radius: f32,
+    inner_uv_radius: f32,
+    detail: ShapeDetail,
+) -> Mesh {
+    // Kept custom rather than delegating to Bevy's `Annulus` because Bevy emits
+    // polar UVs, whereas `dash.wesl` expects planar UVs centred at `(0.5, 0.5)`.
     let segments = detail.segments() as usize;
-    let mut vertices = vec![Vec3::ZERO]; // center vertex
-    let mut normals = vec![Vec3::Z];
-    let mut uvs = vec![Vec2::new(0.5, 0.5)];
-    let mut indices: Vec<u32> = Vec::new();
+    let mut vertices = Vec::with_capacity((segments + 1) * 2);
+    let mut normals = Vec::with_capacity((segments + 1) * 2);
+    let mut uvs = Vec::with_capacity((segments + 1) * 2);
+    let mut indices = Vec::with_capacity(segments * 6);
 
     for i in 0..=segments {
         let angle = i as f32 * 2.0 * PI / segments as f32;
-        vertices.push(Vec3::new(angle.cos() * radius, angle.sin() * radius, 0.0));
+        let (sin_a, cos_a) = angle.sin_cos();
+
+        vertices.push(Vec3::new(cos_a * outer_radius, sin_a * outer_radius, 0.0));
         normals.push(Vec3::Z);
-        uvs.push(Vec2::new(0.5 + angle.cos() * 0.5, 0.5 + angle.sin() * 0.5));
+        uvs.push(Vec2::new(0.5 + cos_a * 0.5, 0.5 + sin_a * 0.5));
+
+        vertices.push(Vec3::new(cos_a * inner_radius, sin_a * inner_radius, 0.0));
+        normals.push(Vec3::Z);
+        uvs.push(Vec2::new(
+            0.5 + cos_a * inner_uv_radius,
+            0.5 + sin_a * inner_uv_radius,
+        ));
     }
 
     for i in 0..segments {
-        indices.extend_from_slice(&[0, 1 + i as u32, 2 + i as u32]);
+        let o1 = (i * 2) as u32;
+        let o2 = ((i + 1) * 2) as u32;
+        let i1 = (i * 2 + 1) as u32;
+        let i2 = ((i + 1) * 2 + 1) as u32;
+        indices.extend_from_slice(&[o1, o2, i1, i1, o2, i2]);
     }
 
     build_mesh(vertices, normals, uvs, indices)
 }
 
 pub(super) fn build_disc_rim(radius: f32, rim_width: f32, detail: ShapeDetail) -> Mesh {
-    let segments = detail.segments() as usize;
     let inner_radius = (radius - rim_width).max(0.0);
     if inner_radius <= 0.0 {
         return build_disc(radius, detail);
     }
-
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-
-    // Outer ring
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        vertices.push(Vec3::new(angle.cos() * radius, angle.sin() * radius, 0.0));
-        normals.push(Vec3::Z);
-        uvs.push(Vec2::new(0.5 + angle.cos() * 0.5, 0.5 + angle.sin() * 0.5));
-    }
-    // Inner ring
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        vertices.push(Vec3::new(
-            angle.cos() * inner_radius,
-            angle.sin() * inner_radius,
-            0.0,
-        ));
-        normals.push(Vec3::Z);
-        uvs.push(Vec2::new(0.5 + angle.cos() * 0.2, 0.5 + angle.sin() * 0.2));
-    }
-
-    let outer = segments as u32 + 1;
-    for i in 0..segments {
-        let a = i as u32;
-        let b = i as u32 + 1;
-        let c = outer + i as u32;
-        let d = outer + i as u32 + 1;
-        indices.extend_from_slice(&[a, b, c, b, d, c]);
-    }
-
-    build_mesh(vertices, normals, uvs, indices)
+    build_planar_ring(radius, inner_radius, 0.2, detail)
 }
 
 pub(super) fn build_polygon(sides: u32, radius: f32, _detail: ShapeDetail) -> Mesh {
@@ -195,28 +182,12 @@ pub(super) fn build_polygon_rim(sides: u32, radius: f32, rim_width: f32, _detail
 }
 
 pub(super) fn build_ellipse(radius: Vec2, detail: ShapeDetail) -> Mesh {
-    let segments = detail.segments() as usize;
-    let mut vertices = vec![Vec3::ZERO]; // center
-    let mut normals = vec![Vec3::Z];
-    let mut uvs = vec![Vec2::new(0.5, 0.5)];
-    let mut indices: Vec<u32> = Vec::new();
-
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        vertices.push(Vec3::new(
-            angle.cos() * radius.x,
-            angle.sin() * radius.y,
-            0.0,
-        ));
-        normals.push(Vec3::Z);
-        uvs.push(Vec2::new(0.5 + angle.cos() * 0.5, 0.5 + angle.sin() * 0.5));
-    }
-
-    for i in 0..segments {
-        indices.extend_from_slice(&[0, 1 + i as u32, 2 + i as u32]);
-    }
-
-    build_mesh(vertices, normals, uvs, indices)
+    flip_uv_y(
+        Ellipse::new(radius.x, radius.y)
+            .mesh()
+            .resolution(detail.segments())
+            .build(),
+    )
 }
 
 pub(super) fn build_ellipse_rim(radius: Vec2, rim_width: f32, detail: ShapeDetail) -> Mesh {
@@ -375,27 +346,9 @@ pub(super) fn build_catmull_rom_3d(config: crate::polyline_gpu::PolylineConfig) 
     geometry::sweep_mesh(&profile, &frames.iter().map(|f| f.position).collect::<Vec<_>>(), Some(&frames), &options)
 }
 
-/// Tessellate a Bézier curve into a series of points.
-/// Supports any number of control points (degree = points - 1) using De Casteljau's algorithm,
-/// so every control point influences the curve.
+/// Tessellate a Bézier curve into a series of points via De Casteljau's algorithm.
 pub(super) fn tessellate_bezier(control_points: &[Vec3], num_segments: u32) -> Vec<Vec3> {
-    if control_points.len() < 2 {
-        return Vec::new();
-    }
-    let n = num_segments.max(1);
-    let mut scratch = vec![Vec3::ZERO; control_points.len()];
-    (0..=n)
-        .map(|i| {
-            let t = i as f32 / n as f32;
-            scratch.copy_from_slice(control_points);
-            for level in (1..scratch.len()).rev() {
-                for k in 0..level {
-                    scratch[k] = scratch[k].lerp(scratch[k + 1], t);
-                }
-            }
-            scratch[0]
-        })
-        .collect()
+    crate::geometry::de_casteljau_points(control_points, num_segments)
 }
 
 /// Build an N-pointed star as a 2D flat quad.
@@ -455,44 +408,12 @@ pub(super) fn build_ring(outer_radius: f32, inner_radius: f32, detail: ShapeDeta
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<Vec3>::new());
         return mesh;
     }
-    let segments = detail.segments() as usize;
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices = Vec::new();
-
-    // Generate outer and inner ring vertices
-    for i in 0..=segments {
-        let angle = i as f32 * 2.0 * PI / segments as f32;
-        let cos_a = angle.cos();
-        let sin_a = angle.sin();
-
-        // Outer vertex
-        vertices.push(Vec3::new(cos_a * outer_radius, sin_a * outer_radius, 0.0));
-        normals.push(Vec3::new(0.0, 0.0, 1.0));
-        uvs.push(Vec2::new(cos_a * 0.5 + 0.5, sin_a * 0.5 + 0.5));
-
-        // Inner vertex
-        vertices.push(Vec3::new(cos_a * inner_radius, sin_a * inner_radius, 0.0));
-        normals.push(Vec3::new(0.0, 0.0, 1.0));
-        uvs.push(Vec2::new(
-            cos_a * (inner_radius / outer_radius) * 0.5 + 0.5,
-            sin_a * (inner_radius / outer_radius) * 0.5 + 0.5,
-        ));
-    }
-
-    // Generate quad indices between outer and inner rings
-    for i in 0..segments {
-        let o1 = (i * 2) as u32;
-        let o2 = ((i + 1) * 2) as u32;
-        let i1 = (i * 2 + 1) as u32;
-        let i2 = ((i + 1) * 2 + 1) as u32;
-        // Two triangles per quad
-        indices.extend_from_slice(&[o1, o2, i1]);
-        indices.extend_from_slice(&[i1, o2, i2]);
-    }
-
-    build_mesh(vertices, normals, uvs, indices)
+    build_planar_ring(
+        outer_radius,
+        inner_radius,
+        (inner_radius / outer_radius) * 0.5,
+        detail,
+    )
 }
 
 /// Build a wedge/pie-slice as a 2D flat quad.

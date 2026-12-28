@@ -122,12 +122,7 @@ pub fn blob(radius: f32, wobble: f32, seed: u64) -> Vec<Vec2> {
 mod tests {
     use super::*;
 
-    fn signed_area(p: &[Vec2]) -> f32 {
-        (0..p.len())
-            .map(|i| p[i].perp_dot(p[(i + 1) % p.len()]))
-            .sum::<f32>()
-            * 0.5
-    }
+    use crate::geometry::signed_area;
 
     fn bounds(p: &[Vec2]) -> (Vec2, Vec2) {
         p.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), v| {

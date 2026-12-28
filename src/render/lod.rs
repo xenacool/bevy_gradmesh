@@ -1,23 +1,7 @@
-//! Distance-based Level of Detail (LOD) with dithering cross-fade.
+//! Distance-based Level of Detail (LOD) thresholds and transition weights.
 //!
-//! When an instance crosses an LOD threshold, both the current and next LOD
-//! level are rendered simultaneously with a dither mask that fades between
-//! them, eliminating visual pop-in.
-//!
-//! # Design
-//!
-//! 1. **LODConfig**: Configurable distance thresholds and transition width.
-//! 2. **compute_lod_level()**: Given a distance, returns the current LOD level
-//!    and a transition weight (0.0 = fully current, 1.0 = fully next).
-//! 3. **dither_crossfade()**: WGSL function that generates a Bayer dither
-//!    pattern to blend between two LOD levels during transitions.
-//!
-//! # Usage
-//!
-//! The render node computes per-batch LOD levels from camera distance.
-//! When a batch is in transition, it spawns a second render item for the
-//! next LOD level, and the fragment shader uses the dither pattern to
-//! blend between them.
+//! Computes per-distance LOD levels (`0..=4`) and transition weights (`0.0..=1.0`)
+//! with hysteresis for telemetry (`InstancedStats`) and caller-driven detail selection.
 
 use bevy::ecs::prelude::Resource;
 use bevy::math::Vec3;
@@ -167,47 +151,6 @@ impl LodConfig {
     }
 }
 
-/// Bayer 4x4 dither matrix for cross-fade blending.
-/// Used in the WGSL shader to generate the dither pattern.
-pub const BAYER_DITHER_4X4: [[f32; 4]; 4] = [
-    [0.0 / 16.0, 8.0 / 16.0, 2.0 / 16.0, 10.0 / 16.0],
-    [12.0 / 16.0, 4.0 / 16.0, 14.0 / 16.0, 6.0 / 16.0],
-    [3.0 / 16.0, 11.0 / 16.0, 1.0 / 16.0, 9.0 / 16.0],
-    [15.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0, 5.0 / 16.0],
-];
-
-/// Generate the WGSL code for the Bayer dither function.
-/// This is included in the instanced shader for LOD cross-fade.
-pub fn dither_wgsl_snippet() -> &'static str {
-    r#"
-// Bayer 4x4 dither matrix for LOD cross-fade
-const bayer_dither_4x4 = array<array<f32, 4>, 4>(
-    array<f32, 4>(0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0),
-    array<f32, 4>(12.0/16.0, 4.0/16.0, 14.0/16.0,  6.0/16.0),
-    array<f32, 4>( 3.0/16.0, 11.0/16.0, 1.0/16.0,  9.0/16.0),
-    array<f32, 4>(15.0/16.0,  7.0/16.0, 13.0/16.0, 5.0/16.0),
-);
-
-/// Apply Bayer dither cross-fade between two LOD levels.
-/// Returns 1.0 if the fragment should be visible, 0.0 if it should be discarded.
-/// When transition_weight is 0.0, always returns 1.0 (no dithering).
-/// When transition_weight is 1.0, always returns 1.0 (fully transitioned).
-fn lod_dither_mask(frag_coord: vec2<f32>, transition_weight: f32) -> f32 {
-    if (transition_weight <= 0.0 || transition_weight >= 1.0) {
-        return 1.0;
-    }
-    
-    let x = i32(frag_coord.x) % 4;
-    let y = i32(frag_coord.y) % 4;
-    let dither_value = bayer_dither_4x4[y][x];
-    
-    // If the dither value is less than the transition weight, show this fragment
-    // This creates a smooth visual transition between LOD levels
-    return select(1.0, 0.0, dither_value > transition_weight);
-}
-"#
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,16 +223,6 @@ mod tests {
         // Fully transitioned (past the zone)
         let result = config.compute_lod_result(20.0, None);
         assert!(!result.needs_dither());
-    }
-
-    #[test]
-    fn bayer_dither_matrix_values() {
-        // Verify the Bayer matrix values are in [0, 1)
-        for row in &BAYER_DITHER_4X4 {
-            for &val in row {
-                assert!(val >= 0.0 && val < 1.0);
-            }
-        }
     }
 
     #[test]
