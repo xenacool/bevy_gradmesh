@@ -99,6 +99,27 @@ fn update(mut scene: ResMut<Scene>, time: Res<Time>) {
 
 *Persistent shapes updated each frame through handles. Run `cargo run --example retained` to reproduce it.*
 
+### External `Handle<Mesh>` Instances
+
+`RetainedWorld` also accepts external `Handle<Mesh>` assets alongside built-in `Shape` values through `spawn_mesh`, `spawn_mesh_styled`, and `spawn_mesh_with_properties`. External meshes share the same instancing pipeline and never clone CPU mesh buffers on `flush()`, and `remove()` drops the slot's `Handle<Mesh>` immediately:
+
+```rust
+# use bevy::prelude::*;
+# use bevy_gradmesh::{MeshData, RetainedWorld, Style};
+# fn main() {}
+fn spawn_external(mut meshes: ResMut<Assets<Mesh>>, mut world: RetainedWorld) {
+    let data = MeshData::from_slices(
+        &[Vec3::ZERO, Vec3::X, Vec3::Y],
+        &[],
+        &[],
+        &[0, 1, 2],
+    );
+    let handle = meshes.add(data.to_bevy_mesh());
+    let style = Style::dual_directional_up(Color::srgb(0.2, 0.3, 0.8), Color::srgb(0.9, 0.6, 0.3));
+    let _id = world.spawn_mesh_styled(handle, Transform::IDENTITY, &style);
+}
+```
+
 ## Batched Mode
 
 Groups instances into batches for GPU instancing - thousands of shapes in far fewer draw calls.
@@ -142,6 +163,8 @@ fn draw_frame(
 **Best for**: Large numbers of similar shapes (terrain, crowds, particles).
 
 *A triangular grid of 210 spheres drawn in one GPU batch with `BatchRecorder`. Run `cargo run --example instanced` to reproduce it.*
+
+External meshes work with `BatchRecorder` through `draw_mesh`, `draw_mesh_styled`, `add_mesh_instance`, and `register_mesh`. Instances sharing the same `Handle<Mesh>`, blend mode, and render state coalesce into one draw call across both `render_batches` and `render_standalone_batches`, reusing the caller's `Handle<Mesh>` directly without inserting duplicate `Assets<Mesh>` entries.
 
 ### Dirty Tracking
 

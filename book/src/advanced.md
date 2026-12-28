@@ -83,6 +83,31 @@ fn collider_data(shape: &Shape) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
 }
 ```
 
+## External Meshes & `MeshData` Bridge
+
+External geometry crates can pass plain `glam` vertex and index buffers into `MeshData` and convert them to a `GradMeshMaterial`-ready Bevy `Mesh` in one call:
+
+```rust
+# use bevy::prelude::*;
+# use bevy_gradmesh::{GradMeshMaterial, MeshData, Style};
+# fn main() {}
+fn spawn_custom_mesh(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<GradMeshMaterial>>,
+    positions: &[Vec3],
+    indices: &[u32],
+) {
+    let data = MeshData::from_slices(positions, &[], &[], indices);
+    let mesh = data.try_to_bevy_mesh().expect("valid triangle mesh");
+    let mat = Style::dual_directional_up(Color::srgb(0.2, 0.25, 0.5), Color::srgb(0.9, 0.7, 0.4))
+        .build_material(&mut materials);
+    commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+}
+```
+
+When `normals`, `uvs`, or `tangents` are left empty, `to_bevy_mesh()` synthesizes area-weighted smooth normals, upright box-projected UVs (`apply_box_projected_uvs`), and analytic tangents (`compute_analytic_tangents`). Optional linear vertex colors (`with_colors`) are written to `ATTRIBUTE_COLOR`. Use `try_to_bevy_mesh()` when validating untrusted buffers, and `MeshData::try_from(&mesh)` to read a `TriangleList` `Mesh` back out.
+
 ## Headless & Idempotent Plugins
 
 All public plugins (`GradMeshPlugin`, `GradMeshMobilePlugin`, `GradMesh2dPlugin`,
