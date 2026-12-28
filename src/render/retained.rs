@@ -41,16 +41,15 @@
 
 #[cfg(feature = "pbr")]
 use bevy::asset::Assets;
+use bevy::asset::Handle;
 #[cfg(feature = "pbr")]
 use bevy::ecs::prelude::*;
 use bevy::math::{Quat, Vec3};
-#[cfg(feature = "pbr")]
 use bevy::render::mesh::Mesh;
 use bevy::transform::components::Transform;
 
 use crate::batch::{BatchRecorder, InstanceProperties};
-use crate::mix_space::MixSpace;
-use crate::shape::{Shape, ShapeDetail};
+use crate::shape::Shape;
 
 /// Opaque handle to a retained shape.
 ///
@@ -65,6 +64,12 @@ pub struct GradMeshHandle {
     slot: usize,
     /// Generation counter for validity checking.
     generation: u32,
+}
+
+#[cfg_attr(not(feature = "pbr"), allow(dead_code))]
+enum RetainedGeometry {
+    Shape(Shape),
+    Mesh(Handle<Mesh>),
 }
 
 /// Retained mode world that renders shapes via batched instancing.
@@ -116,8 +121,8 @@ pub struct RetainedWorld {
     rotations: Vec<Quat>,
     scales: Vec<Vec3>,
     properties: Vec<InstanceProperties>,
-    /// Shape reference for mesh caching.
-    shapes: Vec<Shape>,
+    /// Geometry source per slot (`None` when freed so external `Handle<Mesh>` is dropped).
+    geometries: Vec<Option<RetainedGeometry>>,
     /// Generation counter per slot (0 = free).
     generations: Vec<u32>,
     /// Whether a slot is currently alive.
@@ -143,7 +148,7 @@ impl RetainedWorld {
             rotations: Vec::new(),
             scales: Vec::new(),
             properties: Vec::new(),
-            shapes: Vec::new(),
+            geometries: Vec::new(),
             generations: Vec::new(),
             alive: Vec::new(),
             render_states: Vec::new(),
@@ -165,7 +170,7 @@ impl RetainedWorld {
             self.rotations.push(Quat::IDENTITY);
             self.scales.push(Vec3::ONE);
             self.properties.push(InstanceProperties::default());
-            self.shapes.push(Shape::sphere(0.5, ShapeDetail::Medium));
+            self.geometries.push(None);
             self.generations.push(1);
             self.alive.push(true);
             self.render_states.push(crate::RenderState::default());
@@ -189,9 +194,9 @@ impl RetainedWorld {
 
     // --- Shape creation ---
 
-    fn add_shape(
+    fn add_geometry(
         &mut self,
-        shape: Shape,
+        geometry: RetainedGeometry,
         transform: Transform,
         properties: InstanceProperties,
         render_state: crate::RenderState,
@@ -201,7 +206,7 @@ impl RetainedWorld {
         self.rotations[slot] = transform.rotation;
         self.scales[slot] = transform.scale;
         self.properties[slot] = properties;
-        self.shapes[slot] = shape;
+        self.geometries[slot] = Some(geometry);
         self.render_states[slot] = render_state;
         self.dirty = true;
 
@@ -214,16 +219,12 @@ impl RetainedWorld {
 
     /// Add any [`Shape`] with a solid RGBA colour and return a handle for updating it.
     pub fn spawn(&mut self, shape: Shape, transform: Transform, color: [f32; 4]) -> GradMeshHandle {
-        let props = InstanceProperties::from_style(
-            color,
-            color,
-            [0.0, 1.0, 0.0, 0.0],
-            crate::style::ColorMode::Single,
-            crate::style::BlendMode::Opaque,
-            MixSpace::default(),
-            None,
-        );
-        self.add_shape(shape, transform, props, crate::RenderState::default())
+        self.add_geometry(
+            RetainedGeometry::Shape(shape),
+            transform,
+            InstanceProperties::solid_color(color),
+            crate::RenderState::default(),
+        )
     }
 
     /// Add any [`Shape`] using a [`crate::Style`] and return a handle for updating it.
@@ -233,17 +234,12 @@ impl RetainedWorld {
         transform: Transform,
         style: &crate::Style,
     ) -> GradMeshHandle {
-        let u = style.build_uniforms();
-        let props = InstanceProperties {
-            color: u.color,
-            secondary_color: u.secondary_color,
-            direction: u.direction,
-            flags: u.flags,
-            dash: u.dash,
-            deformation: crate::material::Vec4::default(),
-            appearance: crate::material::Vec4::default(),
-        };
-        self.add_shape(shape, transform, props, crate::RenderState::default())
+        self.add_geometry(
+            RetainedGeometry::Shape(shape),
+            transform,
+            InstanceProperties::from_uniform(&style.build_uniforms()),
+            crate::RenderState::default(),
+        )
     }
 
     /// Add a generic shape with full control over properties and render state.
@@ -254,7 +250,58 @@ impl RetainedWorld {
         properties: InstanceProperties,
         render_state: crate::RenderState,
     ) -> GradMeshHandle {
-        self.add_shape(shape, transform, properties, render_state)
+        self.add_geometry(
+            RetainedGeometry::Shape(shape),
+            transform,
+            properties,
+            render_state,
+        )
+    }
+
+    /// Add an external [`Handle<Mesh>`] with a solid RGBA colour and return a handle for updating it.
+    pub fn spawn_mesh(
+        &mut self,
+        mesh: Handle<Mesh>,
+        transform: Transform,
+        color: [f32; 4],
+    ) -> GradMeshHandle {
+        self.add_geometry(
+            RetainedGeometry::Mesh(mesh),
+            transform,
+            InstanceProperties::solid_color(color),
+            crate::RenderState::default(),
+        )
+    }
+
+    /// Add an external [`Handle<Mesh>`] using a [`crate::Style`] and return a handle for updating it.
+    pub fn spawn_mesh_styled(
+        &mut self,
+        mesh: Handle<Mesh>,
+        transform: Transform,
+        style: &crate::Style,
+    ) -> GradMeshHandle {
+        self.add_geometry(
+            RetainedGeometry::Mesh(mesh),
+            transform,
+            InstanceProperties::from_uniform(&style.build_uniforms()),
+            crate::RenderState::default(),
+        )
+    }
+
+    /// Add an external [`Handle<Mesh>`] with full control over properties and render state.
+    pub fn spawn_mesh_with_properties(
+        &mut self,
+        mesh: Handle<Mesh>,
+        transform: Transform,
+        properties: InstanceProperties,
+        render_state: crate::RenderState,
+    ) -> GradMeshHandle {
+        self.add_geometry(
+            RetainedGeometry::Mesh(mesh),
+            transform,
+            properties,
+            render_state,
+        )
     }
 
     // --- Handle updates ---
@@ -306,6 +353,7 @@ impl RetainedWorld {
     pub fn remove(&mut self, handle: GradMeshHandle) {
         if let Some(slot) = self.validate_handle(handle) {
             self.alive[slot] = false;
+            self.geometries[slot] = None;
             self.free_slots.push(slot);
             self.dirty = true;
         }
@@ -346,19 +394,33 @@ impl RetainedWorld {
                 continue;
             }
 
-            let shape = &self.shapes[slot];
+            let Some(geometry) = self.geometries[slot].as_ref() else {
+                continue;
+            };
             let props = self.properties[slot];
             let transform = Transform {
                 translation: self.positions[slot],
                 rotation: self.rotations[slot],
                 scale: self.scales[slot],
             };
-            self.recorder.add_instance_with_state(
-                shape,
-                props,
-                transform,
-                self.render_states[slot],
-            );
+            match geometry {
+                RetainedGeometry::Shape(shape) => {
+                    self.recorder.add_instance_with_state(
+                        shape,
+                        props,
+                        transform,
+                        self.render_states[slot],
+                    );
+                }
+                RetainedGeometry::Mesh(mesh) => {
+                    self.recorder.add_mesh_instance_with_state(
+                        mesh,
+                        props,
+                        transform,
+                        self.render_states[slot],
+                    );
+                }
+            }
         }
 
         self.recorder.end();
@@ -392,6 +454,7 @@ impl Default for RetainedWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shape::ShapeDetail;
 
     #[test]
     fn handle_equality() {
@@ -507,5 +570,26 @@ mod tests {
         let batches = rec.end();
         // Opaque and transparent go to different batches
         assert_eq!(batches.len(), 2);
+    }
+
+    #[test]
+    fn retained_world_remove_drops_external_mesh_handle() {
+        let mut meshes = bevy::asset::Assets::<Mesh>::default();
+        let mesh_handle = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        ));
+
+        let mut world = RetainedWorld::new();
+        let h = world.spawn_mesh(mesh_handle, Transform::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(world.len(), 1);
+        assert!(world.geometries[0].is_some());
+
+        world.remove(h);
+        assert!(world.is_empty());
+        assert!(
+            world.geometries[0].is_none(),
+            "removing a retained slot must drop its Handle<Mesh>"
+        );
     }
 }

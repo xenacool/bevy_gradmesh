@@ -785,3 +785,190 @@ mod instanced_2d_startup {
         );
     }
 }
+
+mod mesh_data_and_external_instancing {
+    use super::*;
+    use bevy_gradmesh::{
+        BatchRecorder, GradMeshMaterial2d, MeshData, StandaloneRenderPlugin, Style,
+        render_standalone_batches,
+    };
+    #[cfg(feature = "pbr")]
+    use bevy_gradmesh::RetainedWorld;
+
+    fn sample_mesh_data() -> MeshData {
+        MeshData::from_slices(
+            &[
+                Vec3::new(-1.0, -1.0, 0.0),
+                Vec3::new(1.0, -1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(-1.0, 1.0, 0.0),
+            ],
+            &[],
+            &[],
+            &[0, 1, 2, 0, 2, 3],
+        )
+    }
+
+    #[test]
+    fn mesh_data_spawns_with_gradmesh_materials_headlessly() {
+        let mut app = headless_app(GradMeshPlugin);
+
+        app.world_mut()
+            .run_system_once(
+                |mut commands: Commands,
+                 mut meshes: ResMut<Assets<Mesh>>,
+                 mut mat2d: ResMut<Assets<GradMeshMaterial2d>>| {
+                    let mesh = sample_mesh_data()
+                        .try_to_bevy_mesh()
+                        .expect("valid MeshData converts");
+                    let handle = meshes.add(mesh);
+                    let style = Style::dual_directional(
+                        Color::srgb(0.2, 0.3, 0.8),
+                        Color::srgb(0.9, 0.5, 0.2),
+                        Vec3::Y,
+                    );
+                    commands.spawn((Mesh2d(handle), MeshMaterial2d(mat2d.add(style.build_2d()))));
+                },
+            )
+            .unwrap();
+        app.update();
+    }
+
+    #[test]
+    fn standalone_batches_reuse_external_mesh_handle_without_cloning() {
+        let mut app = headless_app(StandaloneRenderPlugin);
+        // Let DefaultPlugins settle any startup-only unreferenced mesh handles.
+        app.update();
+
+        let (external_id, assets_before) = app
+            .world_mut()
+            .run_system_once(|mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                let handle = meshes.add(sample_mesh_data().to_bevy_mesh());
+                let id = handle.id();
+                let before = meshes.len();
+
+                let mut recorder = BatchRecorder::new();
+                let style = Style::dual_directional(
+                    Color::srgb(0.1, 0.2, 0.3),
+                    Color::srgb(0.9, 0.8, 0.7),
+                    Vec3::Y,
+                );
+                recorder.begin();
+                recorder.set_position(Vec3::new(1.0, 0.0, 0.0));
+                recorder.draw_mesh_styled(&handle, &style);
+                recorder.set_position(Vec3::new(3.0, 0.0, 0.0));
+                recorder.draw_mesh_styled(&handle, &style);
+                recorder.end();
+
+                let spawned = render_standalone_batches(&mut recorder, &mut commands, meshes, None);
+                assert_eq!(spawned.len(), 1);
+                (id, before)
+            })
+            .unwrap();
+        app.update();
+
+        assert!(
+            app.world().resource::<Assets<Mesh>>().contains(external_id),
+            "spawned StandaloneMeshHandle must keep the external mesh alive across updates"
+        );
+        let assets_now = app.world().resource::<Assets<Mesh>>().len();
+        assert_eq!(
+            assets_now, assets_before,
+            "external Handle<Mesh> flush must not add duplicate Mesh assets"
+        );
+
+        let mut q = app
+            .world_mut()
+            .query::<&bevy_gradmesh::StandaloneBatchData>();
+        let batches: Vec<_> = q.iter(app.world()).collect();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].mesh_id, external_id);
+        assert_eq!(batches[0].instance_count, 2);
+        assert!(batches[0].mesh_aabb.is_some());
+        assert!(
+            batches[0].properties.iter().all(|p| p.direction.w > 0.0),
+            "gradient style on external mesh must populate direction.w from mesh AABB"
+        );
+    }
+
+    #[cfg(feature = "pbr")]
+    #[test]
+    fn retained_world_mixes_shapes_and_external_mesh_handles_cleanly() {
+        let mut app = headless_app(GradMeshPlugin);
+        // Let DefaultPlugins settle any startup-only unreferenced mesh handles.
+        app.update();
+
+        let (external_id, handle_count_before) = app
+            .world_mut()
+            .run_system_once(|mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                let ext = meshes.add(sample_mesh_data().to_bevy_mesh());
+                let ext_id = ext.id();
+
+                let mut world = RetainedWorld::new();
+                let h1 = world.spawn_mesh(
+                    ext.clone(),
+                    Transform::from_xyz(0.0, 0.0, 0.0),
+                    [1.0, 0.0, 0.0, 1.0],
+                );
+                let h2 = world.spawn_mesh(
+                    ext,
+                    Transform::from_xyz(2.0, 0.0, 0.0),
+                    [0.0, 1.0, 0.0, 1.0],
+                );
+                let _shape_h = world.spawn(
+                    Shape::sphere(0.5, ShapeDetail::Low),
+                    Transform::from_xyz(-2.0, 0.0, 0.0),
+                    [0.0, 0.0, 1.0, 1.0],
+                );
+
+                world.set_position(h1, Vec3::new(5.0, 0.0, 0.0));
+                world.set_color(h2, [0.5, 0.5, 1.0, 1.0]);
+
+                let before = meshes.len();
+                let spawned = world.flush(&mut commands, meshes);
+                assert_eq!(spawned.len(), 2, "one external mesh batch + one Shape batch");
+                assert_eq!(world.batch_count(), 2);
+                assert_eq!(world.total_instances(), 3);
+                (ext_id, before)
+            })
+            .unwrap();
+        app.update();
+
+        // Only the 1 built-in Shape batch should have added a Mesh asset; external mesh adds 0.
+        assert!(
+            app.world().resource::<Assets<Mesh>>().contains(external_id),
+            "spawned StandaloneMeshHandle must keep the external mesh alive across updates"
+        );
+        let assets_now = app.world().resource::<Assets<Mesh>>().len();
+        assert_eq!(assets_now, handle_count_before + 1);
+
+        let mut q = app.world_mut().query::<&bevy_gradmesh::InstancedBatchData>();
+        let batches: Vec<_> = q.iter(app.world()).collect();
+        let ext_batch = batches
+            .iter()
+            .find(|b| b.mesh_id == external_id)
+            .expect("external Handle<Mesh> batch must preserve exact AssetId<Mesh>");
+        assert_eq!(ext_batch.instance_count, 2);
+        assert!((ext_batch.transforms[0].col3.x - 5.0).abs() < 1e-5);
+        assert!((ext_batch.properties[1].color.z - 1.0).abs() < 1e-5);
+    }
+
+    #[cfg(feature = "pbr")]
+    #[test]
+    fn flushing_external_handle_removed_from_assets_does_not_panic() {
+        let mut app = headless_app(GradMeshPlugin);
+
+        app.world_mut()
+            .run_system_once(|mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                let ext = meshes.add(sample_mesh_data().to_bevy_mesh());
+                let _ = meshes.remove(&ext);
+
+                let mut world = RetainedWorld::new();
+                world.spawn_mesh(ext, Transform::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+                let spawned = world.flush(&mut commands, meshes);
+                assert_eq!(spawned.len(), 1);
+            })
+            .unwrap();
+        app.update();
+    }
+}
